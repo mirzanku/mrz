@@ -1,0 +1,6 @@
+{
+  "name": "Aplikasi Cuti Pegawai Pengadilan Militer Tinggi",
+  "description": "Sistem Manajemen Permohonan Cuti Digital Pengadilan Militer Tinggi dengan Alur Persetujuan Berjenjang, Role Admin & HR, Dashboard Pemantauan Bawahan, Notifikasi Real-Time, dan Kode Sumber PHP Native XAMPP Exportable.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,524 @@
+import React, { useState } from 'react';
+import { useApp } from '../context/AppContext';
+import { PermohonanCuti } from '../types';
+import { CheckSquare, ShieldCheck, Clock, UserCheck, Users, Send, CheckCircle2, Filter } from 'lucide-react';
+
+export const PersetujuanCuti: React.FC = () => {
+  const { 
+    currentUser, 
+    permohonanList, 
+    pegawaiList,
+    processPlhApproval,
+    processHrVerification, 
+    processAtasanLangsungApproval, 
+    processKadilmiltiDecision,
+    isCurrentUserPlhKadilmilti,
+    isCurrentUserPlhWakadilmilti,
+    isCurrentUserPlhAtasanLangsung
+  } = useApp();
+
+  const [selectedRequest, setSelectedRequest] = useState<PermohonanCuti | null>(null);
+  const [keputusan, setKeputusan] = useState<'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK'>('SETUJU');
+  const [catatan, setCatatan] = useState('');
+  const [plhCatatan, setPlhCatatan] = useState('');
+
+  // Role authority check
+  const isHighLevelRole = currentUser.role === 'ADMIN' || currentUser.role === 'HR' || currentUser.role === 'KADILMILTI';
+
+  // Filter scope state
+  const [filterScope, setFilterScope] = useState<'PENDING_MY_LEVEL' | 'DIRECT_SUBORDINATES' | 'ALL'>('PENDING_MY_LEVEL');
+
+  // Helper: Check if applicant is a direct subordinate of the logged-in user
+  const isSubordinateOfCurrentUser = (pegawaiId: string) => {
+    const applicant = pegawaiList.find(peg => peg.id === pegawaiId);
+    return applicant ? applicant.atasanLangsungId === currentUser.id : false;
+  };
+
+  // Direct subordinates list of current user
+  const myDirectSubordinateIds = pegawaiList
+    .filter(p => p.atasanLangsungId === currentUser.id)
+    .map(p => p.id);
+
+  // 1. Pending Action Items specifically waiting for current user's approval level
+  const pendingMyLevelList = permohonanList.filter(p => {
+    const isSubordinate = isSubordinateOfCurrentUser(p.pegawaiId);
+
+    // Designated Plh request awaiting confirmation
+    if (p.plhPegawaiId === currentUser.id && !p.plhPersetujuan) return true;
+
+    // HR Verification Step: HR role or Admin
+    if ((currentUser.role === 'HR' || currentUser.role === 'ADMIN') && p.status === 'MENUNGGU_VERIFIKASI_HR') {
+      return true;
+    }
+
+    // Atasan Langsung Step: STRICTLY check if applicant is direct subordinate or acting Plh Atasan
+    if (p.status === 'MENUNGGU_ATASAN_LANGSUNG') {
+      if (currentUser.role === 'ADMIN') return true;
+      if (currentUser.role === 'ATASAN_LANGSUNG' || isCurrentUserPlhAtasanLangsung || isCurrentUserPlhWakadilmilti) {
+        return isSubordinate; // Strictly direct subordinates only!
+      }
+    }
+
+    // Kadilmilti Final Approval Step
+    if ((currentUser.role === 'KADILMILTI' || isCurrentUserPlhKadilmilti || currentUser.role === 'ADMIN') && p.status === 'MENUNGGU_KADILMILTI') {
+      return true;
+    }
+
+    return false;
+  });
+
+  // 2. All requests from direct subordinates
+  const directSubordinateRequests = permohonanList.filter(p => 
+    myDirectSubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id
+  );
+
+  // Active display list based on active filter scope
+  let displayList: PermohonanCuti[] = [];
+  if (filterScope === 'PENDING_MY_LEVEL') {
+    displayList = pendingMyLevelList;
+  } else if (filterScope === 'DIRECT_SUBORDINATES') {
+    displayList = directSubordinateRequests;
+  } else {
+    displayList = permohonanList;
+  }
+
+  // Currently active request
+  const currentActive = selectedRequest || displayList[0] || null;
+
+  const handleProcessAction = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentActive) return;
+
+    if (currentActive.status === 'MENUNGGU_VERIFIKASI_HR') {
+      processHrVerification(currentActive.id, keputusan, catatan || 'Telah diverifikasi sesuai ketentuan.');
+    } else if (currentActive.status === 'MENUNGGU_ATASAN_LANGSUNG') {
+      processAtasanLangsungApproval(currentActive.id, keputusan, catatan || 'Disetujui untuk diteruskan ke Kadilmilti.');
+    } else if (currentActive.status === 'MENUNGGU_KADILMILTI') {
+      processKadilmiltiDecision(currentActive.id, keputusan, catatan || 'Disetujui. Keputusan resmi diterbitkan.');
+    } else {
+      if (currentUser.role === 'HR') {
+        processHrVerification(currentActive.id, keputusan, catatan || 'Telah diverifikasi.');
+      } else if (currentUser.role === 'ATASAN_LANGSUNG' || isCurrentUserPlhAtasanLangsung) {
+        processAtasanLangsungApproval(currentActive.id, keputusan, catatan || 'Disetujui.');
+      } else {
+        processKadilmiltiDecision(currentActive.id, keputusan, catatan || 'Disetujui.');
+      }
+    }
+
+    alert('Tindakan persetujuan berhasil diproses!');
+    setSelectedRequest(null);
+    setCatatan('');
+  };
+
+  const getRoleLabel = () => {
+    if (currentUser.role === 'HR') return 'Verifikasi Petugas Kepegawaian (HR)';
+    if (currentUser.role === 'ATASAN_LANGSUNG') return 'Pertimbangan Atasan Langsung (Direct Supervisor)';
+    if (currentUser.role === 'KADILMILTI') return 'Keputusan Kepala Pengadilan Militer Tinggi';
+    return 'Administrator Sistem';
+  };
+
+  return (
+    <div className="space-y-6">
+      
+      {/* Top Banner Header */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <CheckSquare className="w-6 h-6 text-amber-600" />
+              Panel Persetujuan Cuti Berjenjang
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              Level Kewenangan: <strong className="text-slate-900">{getRoleLabel()}</strong> — Logged in: <strong className="text-amber-600">{currentUser.nama}</strong> ({currentUser.jabatan})
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="bg-amber-50 px-4 py-2 rounded-xl border border-amber-200 text-amber-900 text-xs font-bold flex items-center gap-2">
+              <Clock className="w-4 h-4 text-amber-600" />
+              <span>Pending Tindakan Anda: <strong className="text-amber-700">{pendingMyLevelList.length} Permohonan</strong></span>
+            </div>
+          </div>
+        </div>
+
+        {/* Scope Informational Note */}
+        <div className="bg-slate-900 text-slate-200 p-3.5 rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-slate-800">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              {currentUser.role === 'ATASAN_LANGSUNG' ? (
+                <>Sistem membatasi persetujuan: Anda <strong>hanya dapat memproses & melihat permohonan dari {myDirectSubordinateIds.length} bawahan langsung</strong> Anda.</>
+              ) : (
+                <>Akses Pengawasan: Anda login sebagai <strong>{currentUser.role}</strong> dengan wewenang verifikasi/keputusan organisasi.</>
+              )}
+            </span>
+          </div>
+
+          <div className="text-[11px] font-mono font-bold text-amber-400 bg-slate-800 px-2.5 py-1 rounded border border-slate-700 shrink-0">
+            Bawahan Langsung: {myDirectSubordinateIds.length} Personel
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        
+        {/* Left Column (1 col): List of Applications & Filter Tabs */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[700px]">
+          
+          {/* Filter Scope Control Buttons */}
+          <div className="p-3 bg-slate-900 text-white space-y-2">
+            <div className="flex items-center justify-between text-xs font-bold">
+              <span className="text-amber-400 uppercase tracking-wider flex items-center gap-1.5 text-[11px]">
+                <Filter className="w-3.5 h-3.5" /> Filter Tampilan
+              </span>
+              <span className="bg-amber-500 text-slate-950 px-2 py-0.5 rounded text-[10px] font-black">
+                {displayList.length} Berkas
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-1 text-xs">
+              <button
+                onClick={() => setFilterScope('PENDING_MY_LEVEL')}
+                className={`w-full px-3 py-1.5 rounded-lg text-left font-bold flex items-center justify-between transition text-[11px] ${
+                  filterScope === 'PENDING_MY_LEVEL'
+                    ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <span>⚡ Perlu Persetujuan Saya</span>
+                <span className="font-mono text-[10px]">{pendingMyLevelList.length}</span>
+              </button>
+
+              <button
+                onClick={() => setFilterScope('DIRECT_SUBORDINATES')}
+                className={`w-full px-3 py-1.5 rounded-lg text-left font-bold flex items-center justify-between transition text-[11px] ${
+                  filterScope === 'DIRECT_SUBORDINATES'
+                    ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <span>👥 Bawahan Langsung Saya</span>
+                <span className="font-mono text-[10px]">{directSubordinateRequests.length}</span>
+              </button>
+
+              {isHighLevelRole && (
+                <button
+                  onClick={() => setFilterScope('ALL')}
+                  className={`w-full px-3 py-1.5 rounded-lg text-left font-bold flex items-center justify-between transition text-[11px] ${
+                    filterScope === 'ALL'
+                      ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  <span>🌐 Semua Permohonan ({currentUser.role})</span>
+                  <span className="font-mono text-[10px]">{permohonanList.length}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* List of Applications */}
+          <div className="divide-y divide-slate-100 overflow-y-auto flex-1">
+            {displayList.length === 0 ? (
+              <div className="p-8 text-center text-slate-400 text-xs space-y-2">
+                <Users className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="font-bold text-slate-600">Tidak Ada Permohonan Ditemukan</p>
+                <p className="text-[11px] text-slate-400">
+                  {filterScope === 'PENDING_MY_LEVEL' 
+                    ? 'Tidak ada permohonan cuti dari bawahan langsung yang membutuhkan persetujuan Anda saat ini.' 
+                    : 'Belum ada riwayat permohonan cuti dari bawahan langsung Anda.'}
+                </p>
+              </div>
+            ) : (
+              displayList.map(item => {
+                const isSelected = currentActive?.id === item.id;
+                const isDirectSub = isSubordinateOfCurrentUser(item.pegawaiId);
+
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => setSelectedRequest(item)}
+                    className={`p-4 transition cursor-pointer hover:bg-slate-50 ${isSelected ? 'bg-amber-50/80 border-l-4 border-amber-500' : ''}`}
+                  >
+                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                      <span>{item.nomorSurat}</span>
+                      <span>{item.tanggalPengajuan}</span>
+                    </div>
+                    
+                    <div className="flex items-center justify-between mt-1">
+                      <h4 className="font-bold text-xs text-slate-900">{item.namaPegawai}</h4>
+                      {isDirectSub && (
+                        <span className="text-[9px] bg-sky-100 text-sky-800 border border-sky-200 px-1.5 py-0.2 rounded font-bold">
+                          Bawahan Langsung
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-slate-500">{item.pangkatGolongan} • {item.jabatan}</p>
+                    
+                    <div className="mt-2 flex items-center justify-between">
+                      <span className="text-[10px] bg-slate-100 text-slate-700 font-semibold px-2 py-0.5 rounded">
+                        {item.jenisCuti.replace('CUTI_', '')} ({item.jumlahHari} hr)
+                      </span>
+                      <span className="text-[10px] font-bold text-amber-600 bg-amber-100 px-2 py-0.5 rounded">
+                        {item.status.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Right Column (2 cols): Inspection & Approval Desk */}
+        <div className="lg:col-span-2 space-y-6">
+          {!currentActive ? (
+            <div className="bg-white p-12 rounded-2xl border border-slate-200 text-center text-slate-400 text-xs">
+              Pilih permohonan di sebelah kiri untuk melihat rincian dan memproses persetujuan.
+            </div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              
+              {/* Request Header */}
+              <div className="p-5 bg-slate-900 text-white flex items-center justify-between">
+                <div>
+                  <span className="text-[10px] uppercase font-mono text-amber-400 font-bold block">{currentActive.nomorSurat}</span>
+                  <h3 className="text-lg font-bold text-slate-100 mt-0.5">{currentActive.namaPegawai}</h3>
+                  <p className="text-xs text-slate-300">{currentActive.pangkatGolongan} — {currentActive.jabatan}</p>
+                  {isSubordinateOfCurrentUser(currentActive.pegawaiId) && (
+                    <span className="mt-1 inline-block text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded">
+                      ✓ Personel Bawahan Langsung Anda
+                    </span>
+                  )}
+                </div>
+                <div className="text-right">
+                  <span className="text-xs font-bold text-amber-400 bg-amber-500/20 border border-amber-500/40 px-3 py-1 rounded-full inline-block">
+                    {currentActive.status.replace(/_/g, ' ')}
+                  </span>
+                </div>
+              </div>
+
+              {/* Request Details */}
+              <div className="p-6 space-y-6">
+                
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
+                  <div>
+                    <span className="text-slate-400 block font-medium">Jenis Cuti</span>
+                    <strong className="text-slate-900 text-sm">{currentActive.jenisCuti.replace(/_/g, ' ')}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block font-medium">Lama Cuti</span>
+                    <strong className="text-amber-600 text-sm">{currentActive.jumlahHari} Hari Kerja ({currentActive.tanggalMulai} s/d {currentActive.tanggalSelesai})</strong>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-slate-400 block font-medium">Pelaksana Harian (Plh) Ditunjuk</span>
+                    {currentActive.plhNama ? (
+                      <div className="mt-1 p-2 bg-amber-50 rounded-lg border border-amber-200 flex items-center justify-between">
+                        <div>
+                          <p className="font-bold text-slate-900">{currentActive.plhNama}</p>
+                          <p className="text-[11px] text-slate-600">{currentActive.plhJabatan} (NIP/NRP: {currentActive.plhNipNrp})</p>
+                        </div>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                          currentActive.plhPersetujuan?.disetujui 
+                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' 
+                            : currentActive.plhPersetujuan?.disetujui === false 
+                            ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                            : 'bg-amber-100 text-amber-800 border border-amber-300'
+                        }`}>
+                          {currentActive.plhPersetujuan?.disetujui ? 'Plh Bersedia' : currentActive.plhPersetujuan?.disetujui === false ? 'Plh Menolak' : 'Menunggu Konfirmasi Plh'}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-slate-500 italic block mt-0.5">Tidak menunjuk Plh.</span>
+                    )}
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-slate-400 block font-medium">Alasan Cuti</span>
+                    <p className="text-slate-800 font-normal italic mt-0.5 bg-white p-2.5 rounded-lg border border-slate-200">
+                      "{currentActive.alasanCuti}"
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block font-medium">Alamat Selama Cuti</span>
+                    <strong className="text-slate-900">{currentActive.alamatSelamaCuti}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block font-medium">No. Telepon Emergency</span>
+                    <strong className="text-slate-900 font-mono">{currentActive.noHpSelamaCuti}</strong>
+                  </div>
+                </div>
+
+                {/* Audit Approval Timeline History */}
+                <div className="space-y-3">
+                  <h4 className="font-bold text-xs text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-amber-600" />
+                    Riwayat Persetujuan Berjenjang & Konfirmasi Plh (Audit Trail)
+                  </h4>
+
+                  <div className="space-y-2 text-xs">
+                    {/* Plh Status */}
+                    {currentActive.plhNama && (
+                      <div className={`p-3 rounded-xl border ${currentActive.plhPersetujuan?.disetujui ? 'bg-indigo-50/50 border-indigo-200' : 'bg-slate-50 border-slate-200'}`}>
+                        <div className="flex items-center justify-between font-bold">
+                          <span className="text-slate-900">0. Konfirmasi Pelaksana Harian (Plh)</span>
+                          <span className="text-[10px] text-slate-500">{currentActive.plhPersetujuan?.tanggalAction || 'Belum'}</span>
+                        </div>
+                        {currentActive.plhPersetujuan ? (
+                          <p className="text-slate-700 mt-1">
+                            Plh: {currentActive.plhNama} — Status: <strong className={currentActive.plhPersetujuan.disetujui ? "text-indigo-700" : "text-rose-700"}>
+                              {currentActive.plhPersetujuan.disetujui ? 'BERSEDIA' : 'TIDAK BERSEDIA'}
+                            </strong>. Catatan: "{currentActive.plhPersetujuan.catatan}"
+                          </p>
+                        ) : (
+                          <p className="text-slate-400 italic mt-0.5">Menunggu respon konfirmasi kesediaan Plh ({currentActive.plhNama})...</p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* HR Verification */}
+                    <div className={`p-3 rounded-xl border ${currentActive.verifikasiHr ? 'bg-emerald-50/50 border-emerald-200' : 'bg-slate-50 border-slate-200'}`}>
+                      <div className="flex items-center justify-between font-bold">
+                        <span className="text-slate-900">1. Verifikasi Petugas HR</span>
+                        <span className="text-[10px] text-slate-500">{currentActive.verifikasiHr?.tanggalAction || 'Belum'}</span>
+                      </div>
+                      {currentActive.verifikasiHr ? (
+                        <p className="text-slate-700 mt-1">
+                          Petugas: {currentActive.verifikasiHr.namaPegawai} — Status: <strong className="text-emerald-700">{currentActive.verifikasiHr.keputusan}</strong>. Catatan: "{currentActive.verifikasiHr.catatan}"
+                        </p>
+                      ) : (
+                        <p className="text-slate-400 italic mt-0.5">Menunggu verifikasi kepegawaian...</p>
+                      )}
+                    </div>
+
+                    {/* Atasan Langsung */}
+                    <div className={`p-3 rounded-xl border ${currentActive.persetujuanAtasanLangsung ? 'bg-sky-50/50 border-sky-200' : 'bg-slate-50 border-slate-200'}`}>
+                      <div className="flex items-center justify-between font-bold">
+                        <span className="text-slate-900">2. Pertimbangan Atasan Langsung</span>
+                        <span className="text-[10px] text-slate-500">{currentActive.persetujuanAtasanLangsung?.tanggalAction || 'Belum'}</span>
+                      </div>
+                      {currentActive.persetujuanAtasanLangsung ? (
+                        <p className="text-slate-700 mt-1">
+                          Atasan: {currentActive.persetujuanAtasanLangsung.namaPegawai} — Status: <strong className="text-sky-700">{currentActive.persetujuanAtasanLangsung.keputusan}</strong>. Catatan: "{currentActive.persetujuanAtasanLangsung.catatan}"
+                        </p>
+                      ) : (
+                        <p className="text-slate-400 italic mt-0.5">Menunggu pertimbangan atasan langsung...</p>
+                      )}
+                    </div>
+
+                    {/* Kadilmilti Decision */}
+                    <div className={`p-3 rounded-xl border ${currentActive.keputusanKadilmilti ? 'bg-amber-50/50 border-amber-200' : 'bg-slate-50 border-slate-200'}`}>
+                      <div className="flex items-center justify-between font-bold">
+                        <span className="text-slate-900">3. Keputusan Kepala Pengadilan Militer Tinggi (Kadilmilti)</span>
+                        <span className="text-[10px] text-slate-500">{currentActive.keputusanKadilmilti?.tanggalAction || 'Belum'}</span>
+                      </div>
+                      {currentActive.keputusanKadilmilti ? (
+                        <p className="text-slate-700 mt-1">
+                          Kadilmilti: {currentActive.keputusanKadilmilti.namaPegawai} — Status: <strong className="text-amber-800">{currentActive.keputusanKadilmilti.keputusan}</strong>. Catatan: "{currentActive.keputusanKadilmilti.catatan}"
+                        </p>
+                      ) : (
+                        <p className="text-slate-400 italic mt-0.5">Menunggu keputusan final Kadilmilti...</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Special Plh Response Section if logged in as Plh */}
+                {currentActive.plhPegawaiId === currentUser.id && (
+                  <div className="p-4 bg-indigo-950 text-white rounded-xl space-y-3 border border-indigo-700 shadow-lg">
+                    <h4 className="font-bold text-xs uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                      <UserCheck className="w-4 h-4 text-indigo-400" />
+                      Konfirmasi Penunjukan Anda Sebagai Pelaksana Harian (Plh)
+                    </h4>
+                    <p className="text-xs text-indigo-200">
+                      Sdr. <strong>{currentActive.namaPegawai}</strong> mengajukan cuti dan menunjuk Anda sebagai Pelaksana Harian (Plh) untuk menangani tugas kedinasan selama periode <strong>{currentActive.tanggalMulai} s/d {currentActive.tanggalSelesai}</strong>.
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                      <input
+                        type="text"
+                        placeholder="Catatan respon Plh (opsional)..."
+                        value={plhCatatan}
+                        onChange={e => setPlhCatatan(e.target.value)}
+                        className="flex-1 px-3 py-1.5 bg-indigo-900/80 border border-indigo-700 rounded-lg text-xs text-white placeholder-indigo-400 focus:outline-none"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            processPlhApproval(currentActive.id, true, plhCatatan);
+                            alert('Konfirmasi bersedia menjadi Plh berhasil dikirim!');
+                          }}
+                          className="px-4 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs transition font-bold"
+                        >
+                          ✓ Bersedia Menjadi Plh
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            processPlhApproval(currentActive.id, false, plhCatatan);
+                            alert('Penolakan penunjukan Plh berhasil dikirim.');
+                          }}
+                          className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg text-xs transition font-bold"
+                        >
+                          ✕ Tidak Bersedia
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Form Action Decision */}
+                <form onSubmit={handleProcessAction} className="p-4 bg-slate-900 text-white rounded-xl space-y-4">
+                  <h4 className="font-bold text-xs uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                    <Send className="w-4 h-4" />
+                    Form Keputusan Persetujuan Anda
+                  </h4>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-300 mb-1">Pilih Keputusan *</label>
+                      <select
+                        value={keputusan}
+                        onChange={e => setKeputusan(e.target.value as any)}
+                        className="w-full px-3 py-2 bg-slate-800 border border-slate-700 text-amber-300 font-bold rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                      >
+                        <option value="SETUJU">DISETUJUI (SETUJU)</option>
+                        <option value="SETUJU_PERUBAHAN">DISETUJUI DENGAN PERUBAHAN</option>
+                        <option value="TANGGUHKAN">DITANGGUHKAN</option>
+                        <option value="TOLAK">DITOLAK</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-300 mb-1">Catatan / Pertimbangan Pejabat *</label>
+                      <input
+                        type="text"
+                        placeholder="Masukkan catatan pertimbangan..."
+                        value={catatan}
+                        onChange={e => setCatatan(e.target.value)}
+                        className="w-full px-3 py-2 bg-slate-800 border border-slate-700 text-white rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-2">
+                    <button
+                      type="submit"
+                      className="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs transition shadow-lg flex items-center gap-2 font-bold"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      Proses Keputusan Sekarang
+                    </button>
+                  </div>
+                </form>
+
+              </div>
+            </div>
+          )}
+        </div>
+
+      </div>
+
+    </div>
+  );
+};
