@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Pegawai, KategoriPegawai, Role } from '../types';
-import { UserPlus, Search, Edit3, Trash2, Filter, Shield, UserCheck, Layers, X, Check } from 'lucide-react';
+import { UserPlus, Search, Edit3, Trash2, Filter, Shield, UserCheck, Layers, X, Check, RefreshCw } from 'lucide-react';
+import { uploadFileToServer } from '../services/apiService';
 
 export const PegawaiCRUD: React.FC = () => {
   const { pegawaiList, addPegawai, updatePegawai, deletePegawai } = useApp();
@@ -9,6 +10,8 @@ export const PegawaiCRUD: React.FC = () => {
   const [kategoriFilter, setKategoriFilter] = useState<string>('ALL');
   const [editingPegawai, setEditingPegawai] = useState<Pegawai | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [uploadingTtd, setUploadingTtd] = useState(false);
+  const [uploadingStempel, setUploadingStempel] = useState(false);
 
   // New Employee Form State
   const [formData, setFormData] = useState<Omit<Pegawai, 'id'>>({
@@ -22,13 +25,73 @@ export const PegawaiCRUD: React.FC = () => {
     noHp: '',
     atasanLangsungId: '',
     role: 'PEGAWAI',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 },
+    ttdDigitalUrl: ''
   });
 
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>, isEdit: boolean) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setUploadingTtd(true);
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        const base64Str = reader.result as string;
+        try {
+          const res = await uploadFileToServer('ttd', file.name, base64Str);
+          const finalUrl = (res.success && res.fileUrl) ? res.fileUrl : base64Str;
+          if (isEdit && editingPegawai) {
+            setEditingPegawai({ ...editingPegawai, ttdDigitalUrl: finalUrl });
+          } else {
+            setFormData({ ...formData, ttdDigitalUrl: finalUrl });
+          }
+        } catch {
+          if (isEdit && editingPegawai) {
+            setEditingPegawai({ ...editingPegawai, ttdDigitalUrl: base64Str });
+          } else {
+            setFormData({ ...formData, ttdDigitalUrl: base64Str });
+          }
+        } finally {
+          setUploadingTtd(false);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleStempelFileChange = (e: React.ChangeEvent<HTMLInputElement>, isEdit: boolean) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setUploadingStempel(true);
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        const base64Str = reader.result as string;
+        try {
+          const res = await uploadFileToServer('stempel', file.name, base64Str);
+          const finalUrl = (res.success && res.fileUrl) ? res.fileUrl : base64Str;
+          if (isEdit && editingPegawai) {
+            setEditingPegawai({ ...editingPegawai, stempelDigitalUrl: finalUrl });
+          } else {
+            setFormData({ ...formData, stempelDigitalUrl: finalUrl });
+          }
+        } catch {
+          if (isEdit && editingPegawai) {
+            setEditingPegawai({ ...editingPegawai, stempelDigitalUrl: base64Str });
+          } else {
+            setFormData({ ...formData, stempelDigitalUrl: base64Str });
+          }
+        } finally {
+          setUploadingStempel(false);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+
   const filteredList = pegawaiList.filter(p => {
-    const matchesSearch = p.nama.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          p.nipNrp.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          p.jabatan.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesSearch = (p.nama || '').toLowerCase().includes(searchTerm.toLowerCase()) || 
+                          (p.nipNrp || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+                          (p.jabatan || '').toLowerCase().includes(searchTerm.toLowerCase());
     const matchesKategori = kategoriFilter === 'ALL' || p.kategori === kategoriFilter;
     return matchesSearch && matchesKategori;
   });
@@ -53,7 +116,8 @@ export const PegawaiCRUD: React.FC = () => {
       noHp: '',
       atasanLangsungId: '',
       role: 'PEGAWAI',
-      kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+      kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 },
+      ttdDigitalUrl: ''
     });
   };
 
@@ -83,9 +147,9 @@ export const PegawaiCRUD: React.FC = () => {
 
         <button
           onClick={() => setShowAddModal(true)}
-          className="bg-slate-900 hover:bg-slate-800 text-white font-bold px-4 py-2.5 rounded-xl text-xs transition shadow-md flex items-center gap-2 shrink-0"
+          className="bg-[#023e8a] hover:bg-[#012f6c] text-white font-bold px-4 py-2.5 rounded-xl text-xs transition shadow-md flex items-center gap-2 shrink-0 cursor-pointer"
         >
-          <UserPlus className="w-4 h-4 text-amber-400" />
+          <UserPlus className="w-4 h-4 text-amber-300" />
           + Tambah Personel Baru
         </button>
       </div>
@@ -99,7 +163,7 @@ export const PegawaiCRUD: React.FC = () => {
             placeholder="Cari Nama, NIP/NRP, atau Jabatan..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
           />
         </div>
 
@@ -109,7 +173,7 @@ export const PegawaiCRUD: React.FC = () => {
           <select
             value={kategoriFilter}
             onChange={(e) => setKategoriFilter(e.target.value)}
-            className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-xl px-3 py-2 font-medium focus:ring-2 focus:ring-amber-500 focus:outline-none"
+            className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-xl px-3 py-2 font-medium focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
           >
             <option value="ALL">Semua Kategori (TNI & PNS)</option>
             <option value="TNI">Prajurit TNI</option>
@@ -124,7 +188,7 @@ export const PegawaiCRUD: React.FC = () => {
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-slate-900 text-white text-[11px] font-bold uppercase tracking-wider">
+              <tr className="bg-[#023e8a] text-white text-[11px] font-bold uppercase tracking-wider border-b border-[#012f6c]">
                 <th className="p-3.5">NIP / NRP</th>
                 <th className="p-3.5">Nama Personel & Golongan</th>
                 <th className="p-3.5">Jabatan & Unit</th>
@@ -137,14 +201,18 @@ export const PegawaiCRUD: React.FC = () => {
             <tbody className="divide-y divide-slate-100 text-xs">
               {filteredList.map((p) => {
                 const atasan = pegawaiList.find(a => a.id === p.atasanLangsungId);
-                const sisa = p.kuotaCuti.tahunIni + p.kuotaCuti.tahunLalu - p.kuotaCuti.terpakai;
+                const kuota = p.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 };
+                const sisa = kuota.tahunIni + kuota.tahunLalu - kuota.terpakai;
                 return (
                   <tr key={p.id} className="hover:bg-slate-50/80 transition">
                     <td className="p-3.5 font-mono text-slate-700 font-semibold">{p.nipNrp}</td>
                     <td className="p-3.5">
                       <div className="font-bold text-slate-900">{p.nama}</div>
                       <div className="text-[10px] text-slate-500 font-medium">
-                        {p.pangkatGolongan} • <span className={`font-bold ${p.kategori === 'TNI' ? 'text-amber-700' : 'text-blue-700'}`}>{p.kategori}</span>
+                        {p.pangkatGolongan} • <span className={`font-bold ${p.kategori === 'TNI' ? 'text-amber-700' : 'text-[#023e8a]'}`}>{p.kategori}</span>
+                      </div>
+                      <div className="text-[10px] text-slate-500 font-mono mt-0.5 flex items-center gap-1">
+                        <span>📞 {p.noHp || '-'}</span>
                       </div>
                     </td>
                     <td className="p-3.5">
@@ -162,7 +230,7 @@ export const PegawaiCRUD: React.FC = () => {
                     </td>
                     <td className="p-3.5">
                       <span className="font-bold text-amber-600">{sisa} Hari</span>
-                      <span className="text-[10px] text-slate-400 block">(N: {p.kuotaCuti.tahunIni}, Terpakai: {p.kuotaCuti.terpakai})</span>
+                      <span className="text-[10px] text-slate-400 block">(N: {kuota.tahunIni}, Terpakai: {kuota.terpakai})</span>
                     </td>
                     <td className="p-3.5">
                       <span className="bg-slate-100 text-slate-800 font-mono text-[10px] font-bold px-2 py-0.5 rounded border border-slate-300 uppercase">
@@ -199,14 +267,14 @@ export const PegawaiCRUD: React.FC = () => {
 
       {/* Modal Add Personel Baru */}
       {showAddModal && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden my-8">
-            <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
+            <div className="p-4 bg-[#023e8a] text-white flex items-center justify-between border-b border-[#012f6c]">
               <h3 className="font-bold text-sm flex items-center gap-2">
-                <UserPlus className="w-4 h-4 text-amber-400" />
+                <UserPlus className="w-4 h-4 text-amber-300" />
                 Tambah Data Personel Pengadilan Militer Tinggi
               </h3>
-              <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-white">
+              <button onClick={() => setShowAddModal(false)} className="text-slate-300 hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -221,7 +289,7 @@ export const PegawaiCRUD: React.FC = () => {
                     placeholder="Contoh: 1198001234 / 198204..."
                     value={formData.nipNrp}
                     onChange={e => setFormData({ ...formData, nipNrp: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
                 </div>
 
@@ -233,7 +301,7 @@ export const PegawaiCRUD: React.FC = () => {
                     placeholder="Contoh: Mayor Chk Triyono, S.H."
                     value={formData.nama}
                     onChange={e => setFormData({ ...formData, nama: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
                 </div>
 
@@ -242,7 +310,7 @@ export const PegawaiCRUD: React.FC = () => {
                   <select
                     value={formData.kategori}
                     onChange={e => setFormData({ ...formData, kategori: e.target.value as KategoriPegawai })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   >
                     <option value="TNI">Prajurit TNI</option>
                     <option value="PNS">Pegawai Negeri Sipil (PNS)</option>
@@ -257,7 +325,7 @@ export const PegawaiCRUD: React.FC = () => {
                     placeholder="Contoh: Letkol Chk / Pembina (IV/a)"
                     value={formData.pangkatGolongan}
                     onChange={e => setFormData({ ...formData, pangkatGolongan: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
                 </div>
 
@@ -269,7 +337,7 @@ export const PegawaiCRUD: React.FC = () => {
                     placeholder="Contoh: Panitera Pengganti"
                     value={formData.jabatan}
                     onChange={e => setFormData({ ...formData, jabatan: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
                 </div>
 
@@ -280,7 +348,29 @@ export const PegawaiCRUD: React.FC = () => {
                     placeholder="Contoh: Kesekretariatan / Kepaniteraan"
                     value={formData.unitBagian}
                     onChange={e => setFormData({ ...formData, unitBagian: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">No. HP / WhatsApp *</label>
+                  <input
+                    type="text"
+                    placeholder="Contoh: 081234567890"
+                    value={formData.noHp}
+                    onChange={e => setFormData({ ...formData, noHp: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Email Personel</label>
+                  <input
+                    type="email"
+                    placeholder="Contoh: nama@mahkamahagung.go.id"
+                    value={formData.email}
+                    onChange={e => setFormData({ ...formData, email: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
                 </div>
 
@@ -289,7 +379,7 @@ export const PegawaiCRUD: React.FC = () => {
                   <select
                     value={formData.atasanLangsungId || ''}
                     onChange={e => setFormData({ ...formData, atasanLangsungId: e.target.value || null })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   >
                     <option value="">-- Tidak Ada / Pimpinan Kadilmilti --</option>
                     {possibleAtasanList.map(a => (
@@ -305,15 +395,157 @@ export const PegawaiCRUD: React.FC = () => {
                   <select
                     value={formData.role}
                     onChange={e => setFormData({ ...formData, role: e.target.value as Role })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   >
                     <option value="PEGAWAI">PEGAWAI / STAF</option>
                     <option value="ATASAN_LANGSUNG">ATASAN LANGSUNG</option>
-                    <option value="HR">PETUGAS HR / KEPEGAWAIAN</option>
+                    <option value="HR">PETUGAS HR / KEPEGAWAIAN (DILMILTI)</option>
+                    <option value="HR_DILMIL">HR_Dilmil (Petugas Kepegawaian Dilmil Satker)</option>
+                    <option value="KADILMIL">KADILMIL (Kepala Pengadilan Militer Satker)</option>
                     <option value="KADILMILTI">KADILMILTI (Atasan Paling Tinggi)</option>
                     <option value="ADMIN">ADMIN SISTEM</option>
                   </select>
                 </div>
+
+                {/* Kuota Cuti Inputs */}
+                <div className="col-span-1 md:col-span-2 p-3 bg-amber-50/60 border border-amber-200/80 rounded-xl space-y-2">
+                  <span className="block text-xs font-bold text-amber-900">
+                    Pengaturan Kuota Cuti (Sisa Hak Cuti)
+                  </span>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Cuti Tahun Ini (N)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        value={formData.kuotaCuti?.tahunIni ?? 12}
+                        onChange={e => setFormData({
+                          ...formData,
+                          kuotaCuti: { ...formData.kuotaCuti, tahunIni: parseInt(e.target.value) || 0 }
+                        })}
+                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Sisa Cuti Thn Lalu (N-1)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={18}
+                        value={formData.kuotaCuti?.tahunLalu ?? 6}
+                        onChange={e => setFormData({
+                          ...formData,
+                          kuotaCuti: { ...formData.kuotaCuti, tahunLalu: parseInt(e.target.value) || 0 }
+                        })}
+                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Cuti Terpakai</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        value={formData.kuotaCuti?.terpakai ?? 0}
+                        onChange={e => setFormData({
+                          ...formData,
+                          kuotaCuti: { ...formData.kuotaCuti, terpakai: parseInt(e.target.value) || 0 }
+                        })}
+                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="col-span-1 md:col-span-2 space-y-3 pt-2 border-t border-slate-200">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">
+                      1. Tanda Tangan Digital / TTE (Murni Tanpa Stempel)
+                    </label>
+                    <p className="text-[10px] text-slate-500 mb-1.5">
+                      Gunakan gambar PNG transparan tanda tangan saja. TTD ini dipakai saat menandatangani sebagai Pemohon (Bagian VI), Atasan Langsung (Bagian VII), maupun Kadilmilti (Bagian VIII).
+                    </p>
+                    <div className="flex flex-col sm:flex-row items-center gap-2">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={e => handleFileChange(e, false)}
+                        className="w-full sm:w-1/2 text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-amber-100 file:text-amber-800 hover:file:bg-amber-200"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Atau tempel URL gambar TTD / Base64..."
+                        value={formData.ttdDigitalUrl || ''}
+                        onChange={e => setFormData({ ...formData, ttdDigitalUrl: e.target.value })}
+                        className="w-full sm:w-1/2 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                      />
+                    </div>
+                    {uploadingTtd && (
+                      <div className="mt-2 flex items-center gap-2 p-2 bg-slate-50 rounded-xl border border-slate-200">
+                        <RefreshCw className="w-4 h-4 text-amber-500 animate-spin" />
+                        <span className="text-[10px] text-slate-500">Sedang mengunggah TTD ke server...</span>
+                      </div>
+                    )}
+                    {!uploadingTtd && formData.ttdDigitalUrl && (
+                      <div className="mt-2 flex items-center gap-2 p-2 bg-slate-50 rounded-xl border border-slate-200">
+                        <img src={formData.ttdDigitalUrl} alt="TTD Preview" className="h-10 w-auto object-contain bg-white p-1 border rounded" />
+                        <span className="text-[10px] text-emerald-700 font-semibold">TTD Digital siap disimpan</span>
+                        <button
+                          type="button"
+                          onClick={() => setFormData({ ...formData, ttdDigitalUrl: '' })}
+                          className="ml-auto text-rose-600 hover:text-rose-800 text-xs font-bold"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">
+                      2. Cap Stempel Personel Khusus (Opsional)
+                    </label>
+                    <p className="text-[10px] text-slate-500 mb-1.5">
+                      Opsional. Jika dikosongkan, sistem akan otomatis menggunakan Cap Stempel Dinas Resmi Satker dari menu Setup Instansi.
+                    </p>
+                    <div className="flex flex-col sm:flex-row items-center gap-2">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={e => handleStempelFileChange(e, false)}
+                        className="w-full sm:w-1/2 text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-[#023e8a]/15 file:text-[#023e8a] hover:file:bg-[#023e8a]/25"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Atau tempel URL gambar Cap Stempel / Base64..."
+                        value={formData.stempelDigitalUrl || ''}
+                        onChange={e => setFormData({ ...formData, stempelDigitalUrl: e.target.value })}
+                        className="w-full sm:w-1/2 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                      />
+                    </div>
+                    {uploadingStempel && (
+                      <div className="mt-2 flex items-center gap-2 p-2 bg-slate-50 rounded-xl border border-slate-200">
+                        <RefreshCw className="w-4 h-4 text-[#023e8a] animate-spin" />
+                        <span className="text-[10px] text-slate-500">Sedang mengunggah Stempel ke server...</span>
+                      </div>
+                    )}
+                    {!uploadingStempel && formData.stempelDigitalUrl && (
+                      <div className="mt-2 flex items-center gap-2 p-2 bg-[#023e8a]/10 rounded-xl border border-[#023e8a]/30">
+                        <img src={formData.stempelDigitalUrl} alt="Stempel Preview" className="h-10 w-auto object-contain bg-white p-1 border rounded" />
+                        <span className="text-[10px] text-[#023e8a] font-semibold">Cap Stempel Khusus siap disimpan</span>
+                        <button
+                          type="button"
+                          onClick={() => setFormData({ ...formData, stempelDigitalUrl: '' })}
+                          className="ml-auto text-rose-600 hover:text-rose-800 text-xs font-bold"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
               </div>
 
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">
@@ -326,9 +558,9 @@ export const PegawaiCRUD: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs transition shadow-md flex items-center gap-1.5"
+                  className="px-5 py-2 bg-[#023e8a] hover:bg-[#012f6c] text-white font-bold rounded-xl text-xs transition shadow-md flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Check className="w-4 h-4 text-amber-400" />
+                  <Check className="w-4 h-4 text-amber-300" />
                   Simpan Personel
                 </button>
               </div>
@@ -339,14 +571,14 @@ export const PegawaiCRUD: React.FC = () => {
 
       {/* Modal Edit Personel */}
       {editingPegawai && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden my-8">
-            <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
+            <div className="p-4 bg-[#023e8a] text-white flex items-center justify-between border-b border-[#012f6c]">
               <h3 className="font-bold text-sm flex items-center gap-2">
-                <Edit3 className="w-4 h-4 text-amber-400" />
+                <Edit3 className="w-4 h-4 text-amber-300" />
                 Edit Data Personel: {editingPegawai.nama}
               </h3>
-              <button onClick={() => setEditingPegawai(null)} className="text-slate-400 hover:text-white">
+              <button onClick={() => setEditingPegawai(null)} className="text-slate-300 hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -360,7 +592,7 @@ export const PegawaiCRUD: React.FC = () => {
                     required
                     value={editingPegawai.nipNrp}
                     onChange={e => setEditingPegawai({ ...editingPegawai, nipNrp: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
                 </div>
 
@@ -371,7 +603,7 @@ export const PegawaiCRUD: React.FC = () => {
                     required
                     value={editingPegawai.nama}
                     onChange={e => setEditingPegawai({ ...editingPegawai, nama: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
                 </div>
 
@@ -381,7 +613,7 @@ export const PegawaiCRUD: React.FC = () => {
                     type="text"
                     value={editingPegawai.pangkatGolongan}
                     onChange={e => setEditingPegawai({ ...editingPegawai, pangkatGolongan: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
                 </div>
 
@@ -392,7 +624,27 @@ export const PegawaiCRUD: React.FC = () => {
                     required
                     value={editingPegawai.jabatan}
                     onChange={e => setEditingPegawai({ ...editingPegawai, jabatan: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">No. HP / WhatsApp</label>
+                  <input
+                    type="text"
+                    value={editingPegawai.noHp || ''}
+                    onChange={e => setEditingPegawai({ ...editingPegawai, noHp: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Email Personel</label>
+                  <input
+                    type="email"
+                    value={editingPegawai.email || ''}
+                    onChange={e => setEditingPegawai({ ...editingPegawai, email: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
                 </div>
 
@@ -401,7 +653,7 @@ export const PegawaiCRUD: React.FC = () => {
                   <select
                     value={editingPegawai.atasanLangsungId || ''}
                     onChange={e => setEditingPegawai({ ...editingPegawai, atasanLangsungId: e.target.value || null })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   >
                     <option value="">-- Tidak Ada / Kadilmilti --</option>
                     {possibleAtasanList.filter(a => a.id !== editingPegawai.id).map(a => (
@@ -417,15 +669,166 @@ export const PegawaiCRUD: React.FC = () => {
                   <select
                     value={editingPegawai.role}
                     onChange={e => setEditingPegawai({ ...editingPegawai, role: e.target.value as Role })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   >
                     <option value="PEGAWAI">PEGAWAI / STAF</option>
                     <option value="ATASAN_LANGSUNG">ATASAN LANGSUNG</option>
-                    <option value="HR">PETUGAS HR / KEPEGAWAIAN</option>
+                    <option value="HR">PETUGAS HR / KEPEGAWAIAN (DILMILTI)</option>
+                    <option value="HR_DILMIL">HR_Dilmil (Petugas Kepegawaian Dilmil Satker)</option>
+                    <option value="KADILMIL">KADILMIL (Kepala Pengadilan Militer Satker)</option>
                     <option value="KADILMILTI">KADILMILTI (Atasan Paling Tinggi)</option>
                     <option value="ADMIN">ADMIN SISTEM</option>
                   </select>
                 </div>
+
+                {/* Kuota Cuti Inputs Edit */}
+                <div className="col-span-1 md:col-span-2 p-3 bg-amber-50/60 border border-amber-200/80 rounded-xl space-y-2">
+                  <span className="block text-xs font-bold text-amber-900">
+                    Pengaturan Sisa Cuti Tahun Ini (N) & Sisa Tahun Lalu (N-1)
+                  </span>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Cuti Tahun Ini (N)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        value={editingPegawai.kuotaCuti?.tahunIni ?? 12}
+                        onChange={e => setEditingPegawai({
+                          ...editingPegawai,
+                          kuotaCuti: {
+                            ...(editingPegawai.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }),
+                            tahunIni: parseInt(e.target.value) || 0
+                          }
+                        })}
+                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Sisa Cuti Thn Lalu (N-1)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={18}
+                        value={editingPegawai.kuotaCuti?.tahunLalu ?? 6}
+                        onChange={e => setEditingPegawai({
+                          ...editingPegawai,
+                          kuotaCuti: {
+                            ...(editingPegawai.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }),
+                            tahunLalu: parseInt(e.target.value) || 0
+                          }
+                        })}
+                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Cuti Terpakai</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        value={editingPegawai.kuotaCuti?.terpakai ?? 0}
+                        onChange={e => setEditingPegawai({
+                          ...editingPegawai,
+                          kuotaCuti: {
+                            ...(editingPegawai.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }),
+                            terpakai: parseInt(e.target.value) || 0
+                          }
+                        })}
+                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="col-span-1 md:col-span-2 space-y-3 pt-2 border-t border-slate-200">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">
+                      1. Tanda Tangan Digital / TTE (Murni Tanpa Stempel)
+                    </label>
+                    <p className="text-[10px] text-slate-500 mb-1.5">
+                      Gunakan gambar PNG transparan tanda tangan saja. TTD ini dipakai saat menandatangani sebagai Pemohon (Bagian VI), Atasan Langsung (Bagian VII), maupun Kadilmilti (Bagian VIII).
+                    </p>
+                    <div className="flex flex-col sm:flex-row items-center gap-2">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={e => handleFileChange(e, true)}
+                        className="w-full sm:w-1/2 text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-amber-100 file:text-amber-800 hover:file:bg-amber-200"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Atau tempel URL gambar TTD / Base64..."
+                        value={editingPegawai.ttdDigitalUrl || ''}
+                        onChange={e => setEditingPegawai({ ...editingPegawai, ttdDigitalUrl: e.target.value })}
+                        className="w-full sm:w-1/2 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                      />
+                    </div>
+                    {uploadingTtd && (
+                      <div className="mt-2 flex items-center gap-2 p-2 bg-slate-50 rounded-xl border border-slate-200">
+                        <RefreshCw className="w-4 h-4 text-amber-500 animate-spin" />
+                        <span className="text-[10px] text-slate-500">Sedang mengunggah TTD ke server...</span>
+                      </div>
+                    )}
+                    {!uploadingTtd && editingPegawai.ttdDigitalUrl && (
+                      <div className="mt-2 flex items-center gap-2 p-2 bg-slate-50 rounded-xl border border-slate-200">
+                        <img src={editingPegawai.ttdDigitalUrl} alt="TTD Preview" className="h-10 w-auto object-contain bg-white p-1 border rounded" />
+                        <span className="text-[10px] text-emerald-700 font-semibold">TTD Digital tersimpan</span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPegawai({ ...editingPegawai, ttdDigitalUrl: '' })}
+                          className="ml-auto text-rose-600 hover:text-rose-800 text-xs font-bold"
+                        >
+                          Hapus TTD
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">
+                      2. Cap Stempel Personel Khusus (Opsional)
+                    </label>
+                    <p className="text-[10px] text-slate-500 mb-1.5">
+                      Opsional. Jika dikosongkan, sistem akan menggunakan Cap Stempel Dinas Resmi Satker dari menu Setup Instansi.
+                    </p>
+                    <div className="flex flex-col sm:flex-row items-center gap-2">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={e => handleStempelFileChange(e, true)}
+                        className="w-full sm:w-1/2 text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-[#023e8a]/15 file:text-[#023e8a] hover:file:bg-[#023e8a]/25"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Atau tempel URL gambar Cap Stempel / Base64..."
+                        value={editingPegawai.stempelDigitalUrl || ''}
+                        onChange={e => setEditingPegawai({ ...editingPegawai, stempelDigitalUrl: e.target.value })}
+                        className="w-full sm:w-1/2 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                      />
+                    </div>
+                    {uploadingStempel && (
+                      <div className="mt-2 flex items-center gap-2 p-2 bg-slate-50 rounded-xl border border-slate-200">
+                        <RefreshCw className="w-4 h-4 text-[#023e8a] animate-spin" />
+                        <span className="text-[10px] text-slate-500">Sedang mengunggah Stempel ke server...</span>
+                      </div>
+                    )}
+                    {!uploadingStempel && editingPegawai.stempelDigitalUrl && (
+                      <div className="mt-2 flex items-center gap-2 p-2 bg-[#023e8a]/10 rounded-xl border border-[#023e8a]/30">
+                        <img src={editingPegawai.stempelDigitalUrl} alt="Stempel Preview" className="h-10 w-auto object-contain bg-white p-1 border rounded" />
+                        <span className="text-[10px] text-[#023e8a] font-semibold">Cap Stempel Khusus tersimpan</span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPegawai({ ...editingPegawai, stempelDigitalUrl: '' })}
+                          className="ml-auto text-rose-600 hover:text-rose-800 text-xs font-bold"
+                        >
+                          Hapus Stempel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
               </div>
 
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">

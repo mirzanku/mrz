@@ -1,0 +1,14 @@
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /cuti-dilmilti/
+
+  # Jangan alihkan api.php atau file php lain ke index.html
+  RewriteCond %{REQUEST_URI} api\.php$ [OR]
+  RewriteCond %{REQUEST_URI} \.php$
+  RewriteRule ^ - [L]
+
+  # Redirect routing SPA ke index.html
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule ^ index.html [L]
+</IfModule>

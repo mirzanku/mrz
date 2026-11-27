@@ -76,15 +76,15 @@ perlu install Node.js, tanpa npm run build, dan tanpa compile apapun!
 5. Selesai! Aplikasi langsung dapat diakses melalui domain/subdomain Anda!
 
 
-B. PEMASANGAN DI XAMPP / PC LOKAL (HTDOCS)
+B. PEMASANGAN DI XAMPP / PC LOKAL & SERVER JARINGAN (192.168.100.167)
 ------------------------------------------------------------------------
 1. Salin / Ekstrak seluruh file di dalam file ZIP ini ke folder XAMPP htdocs Anda:
-   C:\\xampp\\htdocs\\cuti_dilmilti\\
+   C:\\xampp\\htdocs\\cuti-dilmilti\\
 2. Buka XAMPP Control Panel lalu klik 'Start' pada Apache dan MySQL.
-3. Buka browser dan ketik alamat: http://localhost/phpmyadmin
+3. Buka browser dan ketik alamat: http://192.168.100.167/phpmyadmin (atau http://localhost/phpmyadmin)
 4. Buat database baru bernama: db_cuti_dilmilti
 5. Pilih database 'db_cuti_dilmilti', lalu klik tab "Import" dan pilih 'db_cuti_dilmilti.sql'.
-6. Buka browser dan akses: http://localhost/cuti_dilmilti/index.php
+6. Buka browser dan akses: http://192.168.100.167/cuti-dilmilti/index.php
 
 
 ========================================================================
@@ -128,7 +128,7 @@ Sistem E-Cuti Hirarki Pengadilan Militer Tinggi V Makassar siap digunakan!
     <div className="space-y-6">
       
       {/* Top Banner Header */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 p-6 rounded-2xl text-white shadow-xl border border-slate-700/80 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-gradient-to-r from-[#023e8a] via-[#012f6c] to-[#0077b6] p-6 rounded-2xl text-white shadow-xl border border-[#023e8a]/50 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-indigo-400 font-semibold text-xs uppercase tracking-wider">
             <Server className="w-4 h-4" />
@@ -216,11 +216,11 @@ Sistem E-Cuti Hirarki Pengadilan Militer Tinggi V Makassar siap digunakan!
       </div>
 
       {/* Code Viewer & Individual Copy / Download Tabs */}
-      <div className="bg-slate-900 rounded-2xl border border-slate-800 shadow-xl overflow-hidden flex flex-col md:flex-row min-h-[500px]">
+      <div className="bg-[#023e8a] rounded-2xl border border-[#012f6c] shadow-xl overflow-hidden flex flex-col md:flex-row min-h-[500px]">
         
         {/* Left Sidebar File List */}
-        <div className="w-full md:w-64 bg-slate-950 border-r border-slate-800 p-3 space-y-1 shrink-0">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider px-2 mb-2">
+        <div className="w-full md:w-64 bg-[#012f6c] border-r border-[#023e8a] p-3 space-y-1 shrink-0">
+          <p className="text-[10px] font-bold text-slate-300 uppercase tracking-wider px-2 mb-2">
             Isi Berkas Project PHP & SQL
           </p>
           {PHP_XAMPP_BUNDLE.map((item, idx) => {
@@ -230,14 +230,14 @@ Sistem E-Cuti Hirarki Pengadilan Militer Tinggi V Makassar siap digunakan!
                 key={item.filename}
                 onClick={() => setSelectedFileIndex(idx)}
                 className={`w-full text-left px-3 py-2.5 rounded-xl text-xs font-mono transition flex items-center justify-between ${
-                  isSelected ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-300 hover:bg-slate-900'
+                  isSelected ? 'bg-amber-400 text-slate-950 font-bold shadow-xs' : 'text-slate-200 hover:bg-[#023e8a]'
                 }`}
               >
                 <div className="flex items-center gap-2 truncate">
                   {item.filename.endsWith('.sql') ? (
-                    <Database className="w-4 h-4 shrink-0 text-indigo-400" />
+                    <Database className="w-4 h-4 shrink-0 text-sky-300" />
                   ) : (
-                    <FileCode className="w-4 h-4 shrink-0 text-amber-400" />
+                    <FileCode className="w-4 h-4 shrink-0 text-amber-300" />
                   )}
                   <span className="truncate">{item.filename}</span>
                 </div>
@@ -248,24 +248,24 @@ Sistem E-Cuti Hirarki Pengadilan Militer Tinggi V Makassar siap digunakan!
 
         {/* Right Code Display Area */}
         <div className="flex-1 flex flex-col">
-          <div className="p-4 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between text-white gap-2">
+          <div className="p-4 bg-[#012f6c] border-b border-[#023e8a] flex items-center justify-between text-white gap-2">
             <div>
-              <span className="text-xs font-bold font-mono text-amber-400">{activeFile.filename}</span>
-              <p className="text-[11px] text-slate-400">{activeFile.description}</p>
+              <span className="text-xs font-bold font-mono text-amber-300">{activeFile.filename}</span>
+              <p className="text-[11px] text-slate-300">{activeFile.description}</p>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
               <button
                 onClick={handleCopy}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition"
+                className="px-3 py-1.5 bg-[#023e8a] hover:bg-[#023575] text-white border border-[#012f6c] rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5 text-amber-300" />}
                 <span>{copied ? 'Tercopy!' : 'Salin Kode'}</span>
               </button>
 
               <button
                 onClick={() => handleDownloadSingleFile(activeFile.filename, activeFile.code)}
-                className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 transition"
+                className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Unduh File ini</span>
@@ -273,8 +273,8 @@ Sistem E-Cuti Hirarki Pengadilan Militer Tinggi V Makassar siap digunakan!
             </div>
           </div>
 
-          <div className="p-4 bg-slate-900 overflow-auto flex-1 max-h-[550px]">
-            <pre className="text-xs font-mono text-slate-200 leading-relaxed whitespace-pre font-normal">
+          <div className="p-4 bg-[#012456] overflow-auto flex-1 max-h-[550px]">
+            <pre className="text-xs font-mono text-slate-100 leading-relaxed whitespace-pre font-normal">
               <code>{activeFile.code}</code>
             </pre>
           </div>

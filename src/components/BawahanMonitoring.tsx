@@ -22,9 +22,9 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
   }
 
   const filteredSubordinates = mySubordinates.filter(s => 
-    s.nama.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    s.nipNrp.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    s.jabatan.toLowerCase().includes(searchTerm.toLowerCase())
+    (s.nama || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (s.nipNrp || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (s.jabatan || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   return (
@@ -42,8 +42,8 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
           </p>
         </div>
 
-        <div className="bg-slate-900 text-white px-4 py-2 rounded-xl text-xs flex items-center gap-2">
-          <Shield className="w-4 h-4 text-amber-400" />
+        <div className="bg-[#023e8a] text-white px-4 py-2 rounded-xl text-xs flex items-center gap-2 border border-[#012f6c] shadow-xs">
+          <Shield className="w-4 h-4 text-amber-300" />
           <span>Atasan: <strong className="text-amber-300">{currentUser.nama}</strong> ({currentUser.jabatan})</span>
         </div>
       </div>
@@ -57,7 +57,7 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
             placeholder="Cari nama bawahan, NIP/NRP, atau jabatan..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
           />
         </div>
         <div className="text-xs text-slate-500 font-semibold">
@@ -71,13 +71,14 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
           const subRequests = permohonanList.filter(p => p.pegawaiId === sub.id);
           const pendingSubRequests = subRequests.filter(p => p.status.startsWith('MENUNGGU'));
           const activeApprovedLeaves = subRequests.filter(p => p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN');
-          const sisaKuota = sub.kuotaCuti.tahunIni + sub.kuotaCuti.tahunLalu - sub.kuotaCuti.terpakai;
+          const kuota = sub.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 };
+          const sisaKuota = kuota.tahunIni + kuota.tahunLalu - kuota.terpakai;
 
           return (
-            <div key={sub.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col justify-between hover:border-amber-400 transition">
+            <div key={sub.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col justify-between hover:border-[#023e8a] transition">
               <div className="p-5">
                 <div className="flex items-start justify-between">
-                  <div className="w-10 h-10 rounded-full bg-slate-900 text-amber-400 font-black flex items-center justify-center text-sm shadow">
+                  <div className="w-10 h-10 rounded-full bg-[#023e8a] text-amber-300 font-black flex items-center justify-center text-sm shadow border border-[#012f6c]">
                     {sub.nama.charAt(0)}
                   </div>
                   <span className="text-[10px] uppercase font-mono font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200">
@@ -97,7 +98,7 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
                   </div>
                   <div>
                     <span className="text-[10px] text-slate-400 uppercase font-semibold block">Cuti Terpakai</span>
-                    <span className="text-base font-black text-slate-700">{sub.kuotaCuti.terpakai} Hari</span>
+                    <span className="text-base font-black text-slate-700">{kuota.terpakai} Hari</span>
                   </div>
                 </div>
 

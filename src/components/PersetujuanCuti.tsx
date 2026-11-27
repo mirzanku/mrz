@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { PermohonanCuti } from '../types';
+import { formatDDMMYYYY, formatIndonesianDate } from '../utils/dateUtils';
 import { CheckSquare, ShieldCheck, Clock, UserCheck, Users, Send, CheckCircle2, Filter } from 'lucide-react';
 
 export const PersetujuanCuti: React.FC = () => {
@@ -23,7 +24,7 @@ export const PersetujuanCuti: React.FC = () => {
   const [plhCatatan, setPlhCatatan] = useState('');
 
   // Role authority check
-  const isHighLevelRole = currentUser.role === 'ADMIN' || currentUser.role === 'HR' || currentUser.role === 'KADILMILTI';
+  const isHighLevelRole = currentUser.role === 'ADMIN' || currentUser.role === 'HR' || currentUser.role === 'HR_DILMIL' || currentUser.role === 'HR_DILMILTOR' || currentUser.role === 'KADILMILTI' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR';
 
   // Filter scope state
   const [filterScope, setFilterScope] = useState<'PENDING_MY_LEVEL' | 'DIRECT_SUBORDINATES' | 'ALL'>('PENDING_MY_LEVEL');
@@ -46,21 +47,24 @@ export const PersetujuanCuti: React.FC = () => {
     // Designated Plh request awaiting confirmation
     if (p.plhPegawaiId === currentUser.id && !p.plhPersetujuan) return true;
 
-    // HR Verification Step: HR role or Admin
-    if ((currentUser.role === 'HR' || currentUser.role === 'ADMIN') && p.status === 'MENUNGGU_VERIFIKASI_HR') {
+    // HR Verification Step: HR role (Dilmilti or Dilmil Satker) or Admin
+    if ((currentUser.role === 'HR' || currentUser.role === 'HR_DILMIL' || currentUser.role === 'HR_DILMILTOR' || currentUser.role === 'ADMIN') && p.status === 'MENUNGGU_VERIFIKASI_HR') {
       return true;
     }
 
-    // Atasan Langsung Step: STRICTLY check if applicant is direct subordinate or acting Plh Atasan
+    // Atasan Langsung Step: check if applicant is direct subordinate or acting Plh Atasan or ADMIN
     if (p.status === 'MENUNGGU_ATASAN_LANGSUNG') {
       if (currentUser.role === 'ADMIN') return true;
-      if (currentUser.role === 'ATASAN_LANGSUNG' || isCurrentUserPlhAtasanLangsung || isCurrentUserPlhWakadilmilti) {
-        return isSubordinate; // Strictly direct subordinates only!
+      if (isSubordinate || isCurrentUserPlhAtasanLangsung || isCurrentUserPlhWakadilmilti) {
+        return true;
+      }
+      if (currentUser.role === 'ATASAN_LANGSUNG' && isSubordinate) {
+        return true;
       }
     }
 
-    // Kadilmilti Final Approval Step
-    if ((currentUser.role === 'KADILMILTI' || isCurrentUserPlhKadilmilti || currentUser.role === 'ADMIN') && p.status === 'MENUNGGU_KADILMILTI') {
+    // Kadilmilti / Kadilmil Final Approval Step
+    if ((currentUser.role === 'KADILMILTI' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR' || isCurrentUserPlhKadilmilti || currentUser.role === 'ADMIN') && p.status === 'MENUNGGU_KADILMILTI') {
       return true;
     }
 
@@ -79,30 +83,71 @@ export const PersetujuanCuti: React.FC = () => {
   } else if (filterScope === 'DIRECT_SUBORDINATES') {
     displayList = directSubordinateRequests;
   } else {
-    displayList = permohonanList;
+    displayList = isHighLevelRole || myDirectSubordinateIds.length > 0
+      ? permohonanList
+      : permohonanList.filter(p => p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id);
   }
 
   // Currently active request
   const currentActive = selectedRequest || displayList[0] || null;
 
+  // Helper: Get supervisor name of applicant
+  const getAtasanNama = (pegawaiId: string) => {
+    const pemohon = pegawaiList.find(p => p.id === pegawaiId);
+    if (!pemohon || !pemohon.atasanLangsungId) return 'Atasan Langsung Pemohon';
+    const atasan = pegawaiList.find(p => p.id === pemohon.atasanLangsungId);
+    return atasan ? `${atasan.nama} (${atasan.jabatan})` : 'Atasan Langsung Pemohon';
+  };
+
+  // Strict Turn Validator: Determines if the logged-in user can approve the selected request AT THIS EXACT STAGE
+  const canUserApproveCurrentActive = (request: PermohonanCuti | null): boolean => {
+    if (!request) return false;
+
+    // Stage 1: Waiting for HR Verification
+    if (request.status === 'MENUNGGU_VERIFIKASI_HR') {
+      return currentUser.role === 'HR' || currentUser.role === 'HR_DILMIL' || currentUser.role === 'HR_DILMILTOR' || currentUser.role === 'ADMIN';
+    }
+
+    // Stage 2: Waiting for Atasan Langsung Recommendation
+    if (request.status === 'MENUNGGU_ATASAN_LANGSUNG') {
+      if (currentUser.role === 'ADMIN') return true;
+      const isSubordinate = isSubordinateOfCurrentUser(request.pegawaiId);
+      if (isSubordinate || isCurrentUserPlhAtasanLangsung || isCurrentUserPlhWakadilmilti) {
+        return true;
+      }
+      if (currentUser.role === 'ATASAN_LANGSUNG' && isSubordinate) {
+        return true;
+      }
+      return false;
+    }
+
+    // Stage 3: Waiting for Kadilmilti / Kadilmil Final Decision
+    if (request.status === 'MENUNGGU_KADILMILTI') {
+      if (currentUser.role === 'ADMIN') return true;
+      if (currentUser.role === 'KADILMILTI' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR' || isCurrentUserPlhKadilmilti) {
+        return true;
+      }
+      return false;
+    }
+
+    return false;
+  };
+
   const handleProcessAction = (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentActive) return;
 
+    if (!canUserApproveCurrentActive(currentActive)) {
+      alert('Anda tidak memiliki wewenang untuk memproses permohonan pada tahap ini. Alur persetujuan harus berjenjang (HR → Atasan Langsung → Kepala Pengadilan).');
+      return;
+    }
+
     if (currentActive.status === 'MENUNGGU_VERIFIKASI_HR') {
       processHrVerification(currentActive.id, keputusan, catatan || 'Telah diverifikasi sesuai ketentuan.');
     } else if (currentActive.status === 'MENUNGGU_ATASAN_LANGSUNG') {
-      processAtasanLangsungApproval(currentActive.id, keputusan, catatan || 'Disetujui untuk diteruskan ke Kadilmilti.');
+      processAtasanLangsungApproval(currentActive.id, keputusan, catatan || 'Disetujui untuk diteruskan ke pimpinan.');
     } else if (currentActive.status === 'MENUNGGU_KADILMILTI') {
       processKadilmiltiDecision(currentActive.id, keputusan, catatan || 'Disetujui. Keputusan resmi diterbitkan.');
-    } else {
-      if (currentUser.role === 'HR') {
-        processHrVerification(currentActive.id, keputusan, catatan || 'Telah diverifikasi.');
-      } else if (currentUser.role === 'ATASAN_LANGSUNG' || isCurrentUserPlhAtasanLangsung) {
-        processAtasanLangsungApproval(currentActive.id, keputusan, catatan || 'Disetujui.');
-      } else {
-        processKadilmiltiDecision(currentActive.id, keputusan, catatan || 'Disetujui.');
-      }
     }
 
     alert('Tindakan persetujuan berhasil diproses!');
@@ -111,9 +156,11 @@ export const PersetujuanCuti: React.FC = () => {
   };
 
   const getRoleLabel = () => {
-    if (currentUser.role === 'HR') return 'Verifikasi Petugas Kepegawaian (HR)';
+    if (currentUser.role === 'HR') return 'Verifikasi Petugas Kepegawaian (HR Dilmilti V Makassar)';
+    if (currentUser.role === 'HR_DILMIL' || currentUser.role === 'HR_DILMILTOR') return 'Verifikasi Petugas Kepegawaian Satker (HR Dilmil)';
     if (currentUser.role === 'ATASAN_LANGSUNG') return 'Pertimbangan Atasan Langsung (Direct Supervisor)';
-    if (currentUser.role === 'KADILMILTI') return 'Keputusan Kepala Pengadilan Militer Tinggi';
+    if (currentUser.role === 'KADILMILTI') return 'Keputusan Kepala Pengadilan Militer Tinggi (Kadilmilti)';
+    if (currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR') return 'Keputusan Kepala Pengadilan Militer Satker (Kadilmil)';
     return 'Administrator Sistem';
   };
 
@@ -142,9 +189,9 @@ export const PersetujuanCuti: React.FC = () => {
         </div>
 
         {/* Scope Informational Note */}
-        <div className="bg-slate-900 text-slate-200 p-3.5 rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-slate-800">
+        <div className="bg-[#023e8a] text-slate-100 p-3.5 rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-[#012f6c]">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
+            <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0" />
             <span>
               {currentUser.role === 'ATASAN_LANGSUNG' ? (
                 <>Sistem membatasi persetujuan: Anda <strong>hanya dapat memproses & melihat permohonan dari {myDirectSubordinateIds.length} bawahan langsung</strong> Anda.</>
@@ -154,7 +201,7 @@ export const PersetujuanCuti: React.FC = () => {
             </span>
           </div>
 
-          <div className="text-[11px] font-mono font-bold text-amber-400 bg-slate-800 px-2.5 py-1 rounded border border-slate-700 shrink-0">
+          <div className="text-[11px] font-mono font-bold text-amber-300 bg-[#012f6c] px-2.5 py-1 rounded border border-[#023e8a] shrink-0">
             Bawahan Langsung: {myDirectSubordinateIds.length} Personel
           </div>
         </div>
@@ -166,7 +213,7 @@ export const PersetujuanCuti: React.FC = () => {
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[700px]">
           
           {/* Filter Scope Control Buttons */}
-          <div className="p-3 bg-slate-900 text-white space-y-2">
+          <div className="p-3 bg-[#023e8a] text-white space-y-2">
             <div className="flex items-center justify-between text-xs font-bold">
               <span className="text-amber-400 uppercase tracking-wider flex items-center gap-1.5 text-[11px]">
                 <Filter className="w-3.5 h-3.5" /> Filter Tampilan
@@ -242,7 +289,7 @@ export const PersetujuanCuti: React.FC = () => {
                   >
                     <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
                       <span>{item.nomorSurat}</span>
-                      <span>{item.tanggalPengajuan}</span>
+                      <span>{formatDDMMYYYY(item.tanggalPengajuan)}</span>
                     </div>
                     
                     <div className="flex items-center justify-between mt-1">
@@ -258,10 +305,10 @@ export const PersetujuanCuti: React.FC = () => {
                     
                     <div className="mt-2 flex items-center justify-between">
                       <span className="text-[10px] bg-slate-100 text-slate-700 font-semibold px-2 py-0.5 rounded">
-                        {item.jenisCuti.replace('CUTI_', '')} ({item.jumlahHari} hr)
+                        {(item.jenisCuti || '').replace('CUTI_', '')} ({item.jumlahHari} hr)
                       </span>
                       <span className="text-[10px] font-bold text-amber-600 bg-amber-100 px-2 py-0.5 rounded">
-                        {item.status.replace(/_/g, ' ')}
+                        {(item.status || '').replace(/_/g, ' ')}
                       </span>
                     </div>
                   </div>
@@ -281,7 +328,7 @@ export const PersetujuanCuti: React.FC = () => {
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               
               {/* Request Header */}
-              <div className="p-5 bg-slate-900 text-white flex items-center justify-between">
+              <div className="p-5 bg-[#023e8a] text-white flex items-center justify-between">
                 <div>
                   <span className="text-[10px] uppercase font-mono text-amber-400 font-bold block">{currentActive.nomorSurat}</span>
                   <h3 className="text-lg font-bold text-slate-100 mt-0.5">{currentActive.namaPegawai}</h3>
@@ -294,7 +341,7 @@ export const PersetujuanCuti: React.FC = () => {
                 </div>
                 <div className="text-right">
                   <span className="text-xs font-bold text-amber-400 bg-amber-500/20 border border-amber-500/40 px-3 py-1 rounded-full inline-block">
-                    {currentActive.status.replace(/_/g, ' ')}
+                    {(currentActive.status || '').replace(/_/g, ' ')}
                   </span>
                 </div>
               </div>
@@ -305,11 +352,11 @@ export const PersetujuanCuti: React.FC = () => {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
                   <div>
                     <span className="text-slate-400 block font-medium">Jenis Cuti</span>
-                    <strong className="text-slate-900 text-sm">{currentActive.jenisCuti.replace(/_/g, ' ')}</strong>
+                    <strong className="text-slate-900 text-sm">{(currentActive.jenisCuti || '').replace(/_/g, ' ')}</strong>
                   </div>
                   <div>
                     <span className="text-slate-400 block font-medium">Lama Cuti</span>
-                    <strong className="text-amber-600 text-sm">{currentActive.jumlahHari} Hari Kerja ({currentActive.tanggalMulai} s/d {currentActive.tanggalSelesai})</strong>
+                    <strong className="text-amber-600 text-sm">{currentActive.jumlahHari} Hari Kerja ({formatDDMMYYYY(currentActive.tanggalMulai)} s/d {formatDDMMYYYY(currentActive.tanggalSelesai)})</strong>
                   </div>
                   <div className="col-span-2">
                     <span className="text-slate-400 block font-medium">Pelaksana Harian (Plh) Ditunjuk</span>
@@ -467,50 +514,102 @@ export const PersetujuanCuti: React.FC = () => {
                   </div>
                 )}
 
-                {/* Form Action Decision */}
-                <form onSubmit={handleProcessAction} className="p-4 bg-slate-900 text-white rounded-xl space-y-4">
-                  <h4 className="font-bold text-xs uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                    <Send className="w-4 h-4" />
-                    Form Keputusan Persetujuan Anda
-                  </h4>
+                {/* Form Action Decision OR Stage Status Notice */}
+                {canUserApproveCurrentActive(currentActive) ? (
+                  <form onSubmit={handleProcessAction} className="p-4 bg-[#023e8a] text-white rounded-xl space-y-4 shadow-md border border-[#012f6c]">
+                    <div className="flex items-center justify-between border-b border-[#012f6c] pb-2">
+                      <h4 className="font-bold text-xs uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                        <Send className="w-4 h-4" />
+                        Form Keputusan Persetujuan Anda
+                      </h4>
+                      <span className="text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded">
+                        Tahap: {(currentActive.status || '').replace(/_/g, ' ')}
+                      </span>
+                    </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-300 mb-1">Pilih Keputusan *</label>
-                      <select
-                        value={keputusan}
-                        onChange={e => setKeputusan(e.target.value as any)}
-                        className="w-full px-3 py-2 bg-slate-800 border border-slate-700 text-amber-300 font-bold rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-300 mb-1">Pilih Keputusan *</label>
+                        <select
+                          value={keputusan}
+                          onChange={e => setKeputusan(e.target.value as any)}
+                          className="w-full px-3 py-2 bg-slate-800 border border-slate-700 text-amber-300 font-bold rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                        >
+                          <option value="SETUJU">DISETUJUI (SETUJU)</option>
+                          <option value="SETUJU_PERUBAHAN">DISETUJUI DENGAN PERUBAHAN</option>
+                          <option value="TANGGUHKAN">DITANGGUHKAN</option>
+                          <option value="TOLAK">DITOLAK</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-300 mb-1">Catatan / Pertimbangan Pejabat *</label>
+                        <input
+                          type="text"
+                          placeholder="Masukkan catatan pertimbangan..."
+                          value={catatan}
+                          onChange={e => setCatatan(e.target.value)}
+                          className="w-full px-3 py-2 bg-slate-800 border border-slate-700 text-white rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end pt-2">
+                      <button
+                        type="submit"
+                        className="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs transition shadow-lg flex items-center gap-2 font-bold"
                       >
-                        <option value="SETUJU">DISETUJUI (SETUJU)</option>
-                        <option value="SETUJU_PERUBAHAN">DISETUJUI DENGAN PERUBAHAN</option>
-                        <option value="TANGGUHKAN">DITANGGUHKAN</option>
-                        <option value="TOLAK">DITOLAK</option>
-                      </select>
+                        <CheckCircle2 className="w-4 h-4" />
+                        Proses Keputusan Sekarang
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="p-4 bg-[#023e8a] text-white rounded-xl border border-[#012f6c] space-y-2 shadow-xs">
+                    <div className="flex items-center gap-2 font-bold text-xs uppercase tracking-wider text-amber-300">
+                      <Clock className="w-4 h-4 text-amber-300" />
+                      <span>Status Wewenang Persetujuan Cuti</span>
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-bold text-slate-300 mb-1">Catatan / Pertimbangan Pejabat *</label>
-                      <input
-                        type="text"
-                        placeholder="Masukkan catatan pertimbangan..."
-                        value={catatan}
-                        onChange={e => setCatatan(e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-800 border border-slate-700 text-white rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                      />
-                    </div>
-                  </div>
+                    {currentActive.status === 'MENUNGGU_VERIFIKASI_HR' && (
+                      <p className="text-xs text-slate-100 leading-relaxed">
+                        ⏳ <strong>Menunggu Verifikasi HR (Tahap 1)</strong>: Permohonan ini saat ini berada dalam tahap verifikasi berkas oleh <strong>Petugas Kepegawaian (HR Satker Pemohon)</strong>. 
+                        Atasan Langsung dan Kepala Pengadilan belum dapat memproses permohonan sebelum HR menyelesaikan verifikasi.
+                      </p>
+                    )}
 
-                  <div className="flex justify-end pt-2">
-                    <button
-                      type="submit"
-                      className="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs transition shadow-lg flex items-center gap-2 font-bold"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      Proses Keputusan Sekarang
-                    </button>
+                    {currentActive.status === 'MENUNGGU_ATASAN_LANGSUNG' && (
+                      <p className="text-xs text-slate-100 leading-relaxed">
+                        ⏳ <strong>Menunggu Pertimbangan Atasan Langsung (Tahap 2)</strong>: Permohonan telah diverifikasi oleh HR Satker dan sedang menunggu pertimbangan/rekomendasi dinas dari <strong>Atasan Langsung Pemohon ({getAtasanNama(currentActive.pegawaiId)})</strong>. 
+                        Kepala Pengadilan baru dapat memberikan keputusan final setelah Atasan Langsung menyetujui.
+                      </p>
+                    )}
+
+                    {currentActive.status === 'MENUNGGU_KADILMILTI' && (
+                      <p className="text-xs text-slate-100 leading-relaxed">
+                        ⏳ <strong>Menunggu Keputusan Kepala Pengadilan Militer Tinggi V Makassar</strong>: Permohonan telah diverifikasi oleh HR Satker / Atasan Langsung dan saat ini sedang menunggu penetapan keputusan final dari <strong>Kepala Pengadilan Militer Tinggi V Makassar (Kadilmilti / PPK)</strong>.
+                      </p>
+                    )}
+
+                    {(currentActive.status === 'DISETUJUI' || currentActive.status === 'DISETUJUI_DENGAN_PERUBAHAN') && (
+                      <p className="text-xs text-emerald-300 leading-relaxed font-bold">
+                        ✅ <strong>Permohonan Telah Disetujui</strong>: Keputusan resmi telah diterbitkan dan kuota cuti telah dipotong.
+                      </p>
+                    )}
+
+                    {currentActive.status === 'DITOLAK' && (
+                      <p className="text-xs text-rose-300 leading-relaxed font-bold">
+                        ✕ <strong>Permohonan Ditolak</strong>: Permohonan cuti ini telah ditolak.
+                      </p>
+                    )}
+
+                    {currentActive.status === 'DITANGGUHKAN' && (
+                      <p className="text-xs text-amber-300 leading-relaxed font-bold">
+                        ⚠️ <strong>Permohonan Ditangguhkan</strong>: Permohonan cuti ini ditangguhkan oleh pejabat berwenang.
+                      </p>
+                    )}
                   </div>
-                </form>
+                )}
 
               </div>
             </div>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { downloadXamppZip } from '../utils/downloadXamppZip';
+import { formatDDMMYYYY } from '../utils/dateUtils';
 import { 
   CalendarCheck2, 
   Hourglass, 
@@ -18,7 +19,15 @@ import {
   ShieldCheck,
   Search,
   Download,
-  FolderArchive
+  FolderArchive,
+  Ban,
+  X,
+  Info,
+  BookOpen,
+  PlusCircle,
+  ChevronDown,
+  Database,
+  Sparkles
 } from 'lucide-react';
 
 interface DashboardProps {
@@ -27,33 +36,78 @@ interface DashboardProps {
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedPermohonanId }) => {
-  const { currentUser, permohonanList, pegawaiList, plhDelegations } = useApp();
+  const { currentUser, permohonanList, pegawaiList, plhDelegations, cancelPermohonan, dbStatus, isDbSyncing } = useApp();
 
-  // Role privilege check: Admin, HR, or Kadilmilti (Pimpinan Tertinggi) have full viewing access
+  const [cancelModalItem, setCancelModalItem] = useState<any>(null);
+  const [cancelReasonInput, setCancelReasonInput] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [showQuotaTooltip, setShowQuotaTooltip] = useState(false);
+  const [showBackendInfo, setShowBackendInfo] = useState(false);
+
+  // Role privilege check: Admin, HR, or Kadilmilti (Pimpinan) have full viewing access
   const isHighLevelRole = currentUser.role === 'ADMIN' || currentUser.role === 'HR' || currentUser.role === 'KADILMILTI';
-
-  // Filter state for "Daftar Permohonan Cuti Terbaru"
-  // Default to SUBORDINATES for standard officers/atasan, or ALL for Admin/HR/Kadilmilti
-  const [recentFilter, setRecentFilter] = useState<'SUBORDINATES' | 'ALL'>(
-    isHighLevelRole ? 'ALL' : 'SUBORDINATES'
-  );
-  const [searchTerm, setSearchTerm] = useState('');
-  const [isZipping, setIsZipping] = useState(false);
+  const isHR = currentUser.role === 'HR' || currentUser.role === 'ADMIN';
 
   // Direct subordinates of current user
   const directSubordinateIds = pegawaiList
     .filter(p => p.atasanLangsungId === currentUser.id)
     .map(p => p.id);
 
-  // Filtered requests list
+  // Check if current user is an Atasan (has subordinates or role is ATASAN_LANGSUNG / KADILMILTI)
+  const mySubordinates = pegawaiList.filter(p => p.atasanLangsungId === currentUser.id);
+  const isAtasan = currentUser.role === 'ATASAN_LANGSUNG' || isHighLevelRole || mySubordinates.length > 0;
+
+  // Filter state for "Daftar Permohonan Cuti Terbaru"
+  const [recentFilter, setRecentFilter] = useState<'SUBORDINATES' | 'ALL' | 'MY_OWN'>(
+    isHighLevelRole ? 'ALL' : isAtasan ? 'SUBORDINATES' : 'MY_OWN'
+  );
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // My leave requests
+  const myLeaves = permohonanList.filter(p => p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id);
+
+  // Pending annual leave days in approval pipeline for currentUser
+  const pendingMyAnnualLeaves = permohonanList
+    .filter(p => p.pegawaiId === currentUser.id && p.jenisCuti === 'CUTI_TAHUNAN' && p.status.startsWith('MENUNGGU'))
+    .reduce((sum, p) => sum + (p.jumlahHari || 0), 0);
+
+  // Peraturan BKN No. 7/2021 Angka III.A.8: N-1 maksimal 6 hari kerja
+  const validNMinus1 = Math.min(currentUser.kuotaCuti.tahunLalu || 0, 6);
+  const totalHakCutiTahunan = currentUser.kuotaCuti.tahunIni + validNMinus1;
+  const sisaCutiTahunanSistem = Math.max(0, totalHakCutiTahunan - currentUser.kuotaCuti.terpakai);
+  const sisaCutiTahunanEfektif = Math.max(0, sisaCutiTahunanSistem - pendingMyAnnualLeaves);
+
+  // Filtered requests list according to account authority
   const recentPermohonanList = permohonanList.filter(p => {
     // Search match
     const matchesSearch = 
-      p.namaPegawai.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.nomorSurat.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.jabatan.toLowerCase().includes(searchTerm.toLowerCase());
+      (p.namaPegawai || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (p.nomorSurat || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (p.jabatan || '').toLowerCase().includes(searchTerm.toLowerCase());
 
     if (!matchesSearch) return false;
+
+    // Status filter match
+    if (statusFilter !== 'ALL') {
+      if (statusFilter === 'MENUNGGU') {
+        if (!p.status.startsWith('MENUNGGU')) return false;
+      } else if (statusFilter === 'DISETUJUI') {
+        if (p.status !== 'DISETUJUI' && p.status !== 'DISETUJUI_DENGAN_PERUBAHAN') return false;
+      } else if (statusFilter === 'DITOLAK') {
+        if (p.status !== 'DITOLAK' && p.status !== 'DITANGGUHKAN') return false;
+      } else {
+        if (p.status !== statusFilter) return false;
+      }
+    }
+
+    // Regular pegawai (not Atasan and not HR): STRICTLY ONLY see their own requests
+    if (!isAtasan && !isHR) {
+      return p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id;
+    }
+
+    if (recentFilter === 'MY_OWN') {
+      return p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id;
+    }
 
     if (isHighLevelRole && recentFilter === 'ALL') {
       return true; // Full view for Admin, HR, Kadilmilti
@@ -67,16 +121,53 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
     );
   });
 
-  // Metrics calculation
-  const totalApproved = permohonanList.filter(p => p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN').length;
-  const totalPending = permohonanList.filter(p => p.status.startsWith('MENUNGGU')).length;
-  const totalRejected = permohonanList.filter(p => p.status === 'DITOLAK' || p.status === 'DITANGGUHKAN').length;
+  // Metrics calculation according to user role scope
+  const baseMetricsList = (!isAtasan && !isHR) 
+    ? myLeaves 
+    : (recentFilter === 'ALL' && isHighLevelRole) 
+      ? permohonanList 
+      : permohonanList.filter(p => directSubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id);
 
-  // Subordinates calculation
-  const mySubordinates = pegawaiList.filter(p => p.atasanLangsungId === currentUser.id);
+  // Subordinate leave requests waiting for currentUser's action/approval
+  const pendingSubordinateApprovals = permohonanList.filter(p => {
+    // Exclude own request
+    if (p.pegawaiId === currentUser.id) return false;
 
-  // My leave requests
-  const myLeaves = permohonanList.filter(p => p.pegawaiId === currentUser.id);
+    // HR verification
+    if (currentUser.role === 'HR' || currentUser.role === 'ADMIN' || currentUser.role === 'HR_DILMIL' || currentUser.role === 'HR_DILMILTOR') {
+      if (p.status === 'MENUNGGU_VERIFIKASI_HR') return true;
+    }
+
+    // Atasan Langsung approval
+    if (currentUser.role === 'ATASAN_LANGSUNG' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR') {
+      if (p.status === 'MENUNGGU_ATASAN_LANGSUNG') {
+        const applicant = pegawaiList.find(pg => pg.id === p.pegawaiId);
+        if (applicant?.atasanLangsungId === currentUser.id || directSubordinateIds.includes(p.pegawaiId) || p.unitBagian === currentUser.unitBagian) {
+          return true;
+        }
+      }
+    }
+
+    // Kadilmilti decision
+    if (currentUser.role === 'KADILMILTI') {
+      if (p.status === 'MENUNGGU_KADILMILTI') return true;
+    }
+
+    // Plh assignment check
+    if (p.plhPegawaiId === currentUser.id && (!p.plhPersetujuan || p.plhPersetujuan.disetujui === undefined)) {
+      return true;
+    }
+
+    return false;
+  });
+
+  // Active leave progress for currentUser's own requests
+  const activeMyLeaves = myLeaves.filter(p => p.pegawaiId === currentUser.id);
+
+  const totalPermohonanCount = baseMetricsList.length;
+  const totalApproved = baseMetricsList.filter(p => p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN').length;
+  const totalPending = baseMetricsList.filter(p => p.status.startsWith('MENUNGGU')).length;
+  const totalRejected = baseMetricsList.filter(p => p.status === 'DITOLAK' || p.status === 'DITANGGUHKAN').length;
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -92,205 +183,495 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
         return <span className="px-2.5 py-1 bg-indigo-100 text-indigo-800 text-xs font-bold rounded-full border border-indigo-300">Keputusan Kadilmilti</span>;
       case 'DITANGGUHKAN':
         return <span className="px-2.5 py-1 bg-orange-100 text-orange-800 text-xs font-bold rounded-full border border-orange-300">Ditangguhkan</span>;
+      case 'DIBATALKAN':
+        return (
+          <div className="inline-flex flex-col items-start">
+            <span className="px-2.5 py-1 bg-slate-200 text-slate-700 text-xs font-bold rounded-full border border-slate-300">Dibatalkan Pemohon</span>
+            <span className="text-[10px] text-emerald-700 font-semibold mt-0.5">✓ Kuota cuti utuh</span>
+          </div>
+        );
       default:
-        return <span className="px-2.5 py-1 bg-rose-100 text-rose-800 text-xs font-bold rounded-full border border-rose-300">Ditolak</span>;
+        return (
+          <div className="inline-flex flex-col items-start">
+            <span className="px-2.5 py-1 bg-rose-100 text-rose-800 text-xs font-bold rounded-full border border-rose-300">Ditolak</span>
+            <span className="text-[10px] text-emerald-700 font-semibold mt-0.5">✓ Kuota cuti utuh</span>
+          </div>
+        );
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* XAMPP PHP Project Full ZIP Banner */}
-      <div className="bg-gradient-to-r from-emerald-900/90 via-slate-900 to-teal-950 border-2 border-emerald-500/40 rounded-2xl p-4 sm:p-5 text-white shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start sm:items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-400 shrink-0">
-            <FolderArchive className="w-6 h-6 animate-bounce" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-black uppercase tracking-wider bg-emerald-500 text-slate-950 px-2 py-0.5 rounded-full">
-                PAKET XAMPP SIAP
-              </span>
-              <span className="text-xs text-emerald-300 font-semibold">
-                Sesuai dengan Seluruh Fitur & Tampilan Preview
-              </span>
-            </div>
-            <h4 className="text-base font-bold text-white mt-1">
-              File PHP Native & Database MySQL E-Cuti Dilmilti + Dilmiltor (XAMPP)
-            </h4>
-            <p className="text-xs text-slate-300 mt-0.5">
-              Termasuk fitur Login, Form Pengajuan Cuti, Panel Persetujuan Berjenjang, Monitoring Bawahan, CRUD Pegawai, dan Cetak Surat.
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            onClick={() => downloadXamppZip(() => setIsZipping(true), () => setIsZipping(false))}
-            disabled={isZipping}
-            className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-4 py-2.5 rounded-xl text-xs transition shadow-md flex items-center gap-2 active:scale-95 disabled:opacity-50"
-          >
-            <Download className="w-4 h-4" />
-            {isZipping ? 'Mengemas ZIP...' : 'Download ZIP Project'}
-          </button>
-          <button
-            onClick={() => setActiveTab('xampp_export')}
-            className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold px-3.5 py-2.5 rounded-xl text-xs transition border border-slate-600"
-          >
-            Lihat Kode PHP
-          </button>
-        </div>
-      </div>
       
       {/* Top Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-amber-950 p-6 rounded-2xl text-white shadow-xl border border-slate-700/80 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-gradient-to-r from-[#023e8a] via-[#012f6c] to-[#0077b6] p-6 rounded-2xl text-white shadow-xl border border-[#023e8a]/50 flex flex-col md:flex-row md:items-center justify-between gap-5">
         <div>
           <div className="flex items-center gap-2 text-amber-400 font-semibold text-xs uppercase tracking-wider">
             <Building2 className="w-4 h-4" />
-            Pengadilan Militer Tinggi • Sistem Manajemen Cuti Digital
+            Pengadilan Militer Tinggi V Makassar & Jajaran • Sistem E-Cuti Hakim & ASN
           </div>
           <h2 className="text-2xl font-black mt-1 text-slate-100">
             Selamat Datang, {currentUser.nama}
           </h2>
-          <p className="text-sm text-slate-300 mt-1 max-w-2xl">
+          <p className="text-sm text-slate-200 mt-1 max-w-2xl">
             {currentUser.jabatan} — Unit: <span className="text-amber-300 font-semibold">{currentUser.unitBagian}</span>
           </p>
+
+          {/* Dynamic Backend Status Indicator */}
+          <div className="flex flex-wrap items-center gap-2.5 mt-3">
+            <div className="relative inline-block">
+              <button
+                type="button"
+                onClick={() => setShowBackendInfo(!showBackendInfo)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border transition shadow-xs cursor-pointer ${
+                  dbStatus?.isConnected
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40 hover:bg-emerald-500/30'
+                    : 'bg-sky-500/20 text-sky-200 border-sky-400/40 hover:bg-sky-500/30'
+                }`}
+                title="Status backend dan penyimpanan data (Klik untuk info)"
+              >
+                <span className={`w-2 h-2 rounded-full ${dbStatus?.isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-sky-400 animate-pulse'}`} />
+                <span className="font-mono text-[11px]">
+                  {isDbSyncing ? 'Sinkronisasi Database...' : (dbStatus?.isConnected ? 'MySQL Terhubung' : 'Mode Lokal (Dev Aktif)')}
+                </span>
+                <Info className="w-3 h-3 text-sky-300 ml-0.5" />
+              </button>
+
+              {/* Backend Details Popover */}
+              {showBackendInfo && (
+                <div className="absolute left-0 top-full mt-2 w-80 p-3.5 bg-slate-900/95 backdrop-blur-md border border-slate-700 text-white rounded-xl shadow-2xl z-50 text-left animate-in fade-in zoom-in-95 duration-150">
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-2">
+                    <span className="font-bold text-xs text-sky-300 flex items-center gap-1.5">
+                      <Database className="w-3.5 h-3.5 text-emerald-400" />
+                      Status Sistem & Penyimpanan Data
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowBackendInfo(false)}
+                      className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    {dbStatus?.isConnected
+                      ? `Terkoneksi langsung ke database MySQL phpMyAdmin (${dbStatus.database || 'e_cuti_dilmilti'}). Transaksi pengajuan dan persetujuan tersimpan secara real-time.`
+                      : 'Sistem beroperasi dalam Mode Lokal (Development Ready) dengan penyimpanan persisten browser. Seluruh data permohonan, kuota, dan riwayat tersimpan aman serta dapat disinkronkan ke server MySQL kapan saja.'}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <span className="text-[11px] text-slate-300 bg-white/10 border border-white/15 px-2.5 py-0.5 rounded-full font-medium">
+              E-Cuti Berbasis BKN 7/2021
+            </span>
+          </div>
         </div>
 
-        <div className="flex items-center gap-3 bg-slate-950/60 p-3 rounded-xl border border-amber-500/30">
+        {/* Sisa Cuti Box with Interactive Tooltip */}
+        <div className="relative flex items-center gap-3 bg-[#012f6c] p-3.5 rounded-2xl border border-amber-500/40 shadow-inner">
           <div className="text-right">
-            <div className="text-xs text-slate-400">Sisa Cuti Tahunan Anda</div>
-            <div className="text-xl font-black text-amber-400">
-              {currentUser.kuotaCuti.tahunIni + currentUser.kuotaCuti.tahunLalu - currentUser.kuotaCuti.terpakai} Hari
+            <div className="text-xs text-slate-300 font-medium">Sisa Cuti Tahunan Anda</div>
+            <div className="text-2xl font-black text-amber-400">
+              {sisaCutiTahunanSistem} Hari
             </div>
-            <div className="text-[10px] text-slate-400">N: {currentUser.kuotaCuti.tahunIni} | N-1: {currentUser.kuotaCuti.tahunLalu} | Terpakai: {currentUser.kuotaCuti.terpakai}</div>
+            
+            {/* Interactive Tooltip Trigger on Quota */}
+            <div className="relative inline-block text-right mt-0.5">
+              <button
+                type="button"
+                onClick={() => setShowQuotaTooltip(!showQuotaTooltip)}
+                className="text-[11px] text-amber-200/90 hover:text-white font-medium inline-flex items-center gap-1 underline decoration-dotted decoration-amber-400/80 cursor-pointer transition"
+                title="Klik untuk melihat penjelasan regulasi BKN"
+              >
+                <span>N: {currentUser.kuotaCuti.tahunIni} | N-1: {currentUser.kuotaCuti.tahunLalu} (diakui: {validNMinus1}) | Terpakai: {currentUser.kuotaCuti.terpakai}</span>
+                <Info className="w-3 h-3 text-amber-300 shrink-0" />
+              </button>
+
+              {/* Interactive Tooltip Card */}
+              {showQuotaTooltip && (
+                <div 
+                  className="absolute right-0 top-full mt-2 w-80 sm:w-96 p-4 bg-slate-950/95 backdrop-blur-md text-white rounded-2xl shadow-2xl border border-amber-500/50 z-50 text-left animate-in fade-in zoom-in-95 duration-150"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-2">
+                    <div className="flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-amber-400" />
+                      <span className="font-bold text-xs text-amber-400">
+                        Regulasi Cuti Tahunan (Peraturan BKN No. 7/2021)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuotaTooltip(false)}
+                      className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="text-xs space-y-2 text-slate-300 leading-relaxed">
+                    <div className="p-2.5 bg-slate-900/90 rounded-xl border border-slate-800">
+                      <div className="flex items-center justify-between">
+                        <strong className="text-amber-300 text-[11px]">N (Hak Cuti Tahun Berjalan):</strong>
+                        <span className="text-amber-400 font-bold font-mono text-[11px]">{currentUser.kuotaCuti.tahunIni} Hari</span>
+                      </div>
+                      <p className="text-[10px] text-slate-300 mt-1">
+                        PNS / ASN berhak atas cuti tahunan sebanyak 12 hari kerja setiap tahun berjalan (Angka III.A.1 BKN 7/2021).
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 bg-slate-900/90 rounded-xl border border-slate-800">
+                      <div className="flex items-center justify-between">
+                        <strong className="text-amber-300 text-[11px]">N-1 (Sisa Cuti Tahun Sebelumnya):</strong>
+                        <span className="text-amber-400 font-bold font-mono text-[11px]">{currentUser.kuotaCuti.tahunLalu} Hari (Diakui: {validNMinus1} Hari)</span>
+                      </div>
+                      <p className="text-[10px] text-slate-300 mt-1">
+                        Sisa hak cuti tahun sebelumnya yang belum diambil dapat digunakan tahun ini maksimal 6 hari kerja (Angka III.A.8 BKN 7/2021). Akumulasi maksimal N + N-1 = 18 hari kerja.
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 bg-slate-900/90 rounded-xl border border-slate-800">
+                      <div className="flex items-center justify-between">
+                        <strong className="text-amber-300 text-[11px]">Terpakai (Telah Disetujui Pimpinan):</strong>
+                        <span className="text-rose-400 font-bold font-mono text-[11px]">{currentUser.kuotaCuti.terpakai} Hari</span>
+                      </div>
+                      <p className="text-[10px] text-slate-300 mt-1">
+                        Hanya cuti tahunan yang telah disetujui resmi oleh Kadilmilti yang memotong kuota. Cuti Sakit, Cuti Melahirkan, dan Cuti Alasan Penting tidak memotong cuti tahunan.
+                      </p>
+                    </div>
+
+                    {pendingMyAnnualLeaves > 0 && (
+                      <div className="p-2.5 bg-amber-950/60 rounded-xl border border-amber-600/60">
+                        <div className="flex items-center justify-between">
+                          <strong className="text-amber-300 text-[11px]">Sedang Dalam Proses Verifikasi:</strong>
+                          <span className="text-amber-300 font-bold font-mono text-[11px]">{pendingMyAnnualLeaves} Hari</span>
+                        </div>
+                        <p className="text-[10px] text-amber-200/90 mt-1">
+                          Sisa kuota efektif Anda yang dapat diajukan saat ini adalah <strong className="text-white underline">{sisaCutiTahunanEfektif} Hari</strong> agar tidak terjadi pengajuan melebihi kuota.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-2 mt-2 border-t border-slate-800/80 text-[10px] text-emerald-400 font-medium flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Perhitungan otomatis oleh sistem kepegawaian Dilmilti V.</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
           </div>
           <button
             onClick={() => setActiveTab('pengajuan')}
-            className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-4 py-2.5 rounded-xl text-xs transition shadow-lg flex items-center gap-1.5 shrink-0"
+            className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-4 py-2.5 rounded-xl text-xs transition shadow-lg flex items-center gap-1.5 shrink-0 cursor-pointer transform active:scale-95"
           >
             + Ajukan Cuti
           </button>
         </div>
       </div>
 
-      {/* Metrics Row */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Permohonan</p>
-            <h3 className="text-2xl font-black text-slate-900 mt-1">{permohonanList.length}</h3>
-            <span className="text-[11px] text-slate-500">Seluruh dokumen terdaftar</span>
+      {/* NOTIFIKASI PENGAJUAN CUTI BAWAHAN YANG HARUS DIAPPROVE */}
+      {pendingSubordinateApprovals.length > 0 && (
+        <div className="bg-gradient-to-r from-amber-500/10 via-amber-500/15 to-orange-500/10 border-2 border-amber-500/60 rounded-2xl p-5 shadow-lg space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-start md:items-center gap-3 text-amber-950">
+              <div className="p-2.5 bg-amber-500 text-slate-950 rounded-xl shadow-md shrink-0">
+                <ShieldAlert className="w-6 h-6 animate-pulse" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-amber-950">
+                  Notifikasi: Terdapat {pendingSubordinateApprovals.length} Permohonan Cuti Bawahan / Personel Perlu Persetujuan Anda
+                </h3>
+                <p className="text-xs text-amber-900 font-medium mt-0.5">
+                  Segera lakukan verifikasi & persetujuan agar proses alur hirarki persetujuan berjalan lancar.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setActiveTab('persetujuan')}
+              className="bg-amber-600 hover:bg-amber-700 text-white font-bold px-4 py-2.5 rounded-xl text-xs shadow-md transition shrink-0 flex items-center gap-1.5 self-start md:self-auto"
+            >
+              Proses Persetujuan Sekarang <ArrowRight className="w-4 h-4" />
+            </button>
           </div>
-          <div className="w-12 h-12 bg-slate-100 text-slate-700 rounded-xl flex items-center justify-center font-bold">
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1">
+            {pendingSubordinateApprovals.slice(0, 3).map(item => (
+              <div key={item.id} className="p-3 bg-white/90 border border-amber-300/80 rounded-xl text-xs space-y-1 shadow-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900 truncate max-w-[170px]">{item.namaPegawai}</span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">
+                    {item.status === 'MENUNGGU_VERIFIKASI_HR' ? 'Verifikasi HR' : item.status === 'MENUNGGU_ATASAN_LANGSUNG' ? 'Atasan Langsung' : 'Kadilmilti'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-700">{item.jabatan}</div>
+                <div className="text-[10px] text-slate-600 font-medium">
+                  {(item.jenisCuti || '').replace('CUTI_', '')} ({item.jumlahHari} Hari) • {formatDDMMYYYY(item.tanggalMulai)} s/d {formatDDMMYYYY(item.tanggalSelesai)}
+                </div>
+              </div>
+            ))}
+            {pendingSubordinateApprovals.length > 3 && (
+              <div className="p-3 bg-amber-100/60 border border-amber-300/80 rounded-xl text-xs flex items-center justify-center font-bold text-amber-900">
+                + {pendingSubordinateApprovals.length - 3} Permohonan Lainnya
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* NOTIFIKASI STATUS PROGRES CUTI SAYA */}
+      {activeMyLeaves.length > 0 && (
+        <div className="bg-white border border-indigo-200 rounded-2xl p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between border-b border-indigo-100 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-indigo-100 text-indigo-800 rounded-xl">
+                <Clock className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-slate-900">
+                  Status Progres Pengajuan Cuti Anda
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Pantau posisi berkas pengajuan cuti Anda dalam alur hirarki persetujuan.
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-bold px-3 py-1 bg-indigo-50 text-indigo-700 rounded-full border border-indigo-200">
+              {activeMyLeaves.filter(p => p.status.startsWith('MENUNGGU')).length} Berkas Aktif
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            {activeMyLeaves.map(item => {
+              const isKepala = (item.jabatan || '').toLowerCase().includes('kepala pengadilan militer') || (item.jabatan || '').toLowerCase().startsWith('kadilmil') || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR' || currentUser.role === 'KADILMILTI';
+              return (
+                <div key={item.id} className="p-4 bg-slate-50/80 rounded-xl border border-slate-200 space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-mono font-bold text-amber-900">{item.nomorSurat}</span>
+                      <h4 className="font-bold text-sm text-slate-900">
+                        {(item.jenisCuti || '').replace('CUTI_', '')} — {item.jumlahHari} Hari ({formatDDMMYYYY(item.tanggalMulai)} s/d {formatDDMMYYYY(item.tanggalSelesai)})
+                      </h4>
+                    </div>
+                    <div>
+                      {getStatusBadge(item.status)}
+                    </div>
+                  </div>
+
+                  {/* Step Progress Tracker Bar */}
+                  <div className="grid grid-cols-3 gap-2 pt-2 text-[11px]">
+                    {/* Step 1: HR */}
+                    <div className={`p-2 rounded-lg border text-center ${item.verifikasiHr ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold' : 'bg-amber-50 border-amber-300 text-amber-900 font-bold animate-pulse'}`}>
+                      <div className="font-bold">1. Verifikasi HR</div>
+                      <div className="text-[10px] mt-0.5">
+                        {item.verifikasiHr ? '✓ Verifikasi Selesai' : '⏳ Dalam Verifikasi'}
+                      </div>
+                    </div>
+
+                    {/* Step 2: Atasan Langsung */}
+                    <div className={`p-2 rounded-lg border text-center ${isKepala ? 'bg-sky-50 border-sky-200 text-sky-800' : item.persetujuanAtasanLangsung ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold' : item.verifikasiHr ? 'bg-amber-50 border-amber-300 text-amber-900 font-bold animate-pulse' : 'bg-slate-100 border-slate-200 text-slate-400'}`}>
+                      <div className="font-bold">2. Pertimbangan Atasan</div>
+                      <div className="text-[10px] mt-0.5">
+                        {isKepala ? '⚡ Bypass (Kepala Pengadilan)' : item.persetujuanAtasanLangsung ? '✓ Disetujui Atasan' : '⏳ Menunggu Atasan'}
+                      </div>
+                    </div>
+
+                    {/* Step 3: Kadilmilti */}
+                    <div className={`p-2 rounded-lg border text-center ${item.keputusanKadilmilti ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold' : (item.persetujuanAtasanLangsung || isKepala) ? 'bg-amber-50 border-amber-300 text-amber-900 font-bold animate-pulse' : 'bg-slate-100 border-slate-200 text-slate-400'}`}>
+                      <div className="font-bold">3. Keputusan Kadilmilti</div>
+                      <div className="text-[10px] mt-0.5">
+                        {item.keputusanKadilmilti ? '✓ Surat Izin Terbit' : '⏳ Menunggu Keputusan'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {(item.status === 'DISETUJUI' || item.status === 'DISETUJUI_DENGAN_PERUBAHAN') && (
+                    <div className="pt-2 flex justify-end">
+                      <button
+                        onClick={() => {
+                          setSelectedPermohonanId(item.id);
+                          setActiveTab('rekap');
+                        }}
+                        className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs transition flex items-center gap-1.5 shadow-xs"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Cetak Surat Cuti Resmi
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Metrics Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Total Permohonan */}
+        <div className="bg-white p-5 rounded-2xl border border-slate-300/80 shadow-sm hover:border-[#023e8a]/40 transition flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-slate-600 uppercase tracking-wider">Total Permohonan</p>
+            <h3 className="text-2xl font-black text-[#023e8a] mt-1">{totalPermohonanCount}</h3>
+            <span className="text-[11px] text-slate-600 font-medium">
+              {!isAtasan && !isHR ? 'Dokumen akun Anda' : 'Dokumen terdaftar'}
+            </span>
+          </div>
+          <div className="w-12 h-12 bg-[#023e8a]/10 text-[#023e8a] rounded-xl flex items-center justify-center font-bold border border-[#023e8a]/20">
             <FileText className="w-6 h-6" />
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-amber-200 bg-amber-50/30 shadow-sm flex items-center justify-between">
+        {/* Perlu Persetujuan */}
+        <div className="bg-amber-50/70 p-5 rounded-2xl border border-amber-300 shadow-sm hover:border-amber-400 transition flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-amber-800 uppercase tracking-wider">Perlu Persetujuan</p>
-            <h3 className="text-2xl font-black text-amber-900 mt-1">{totalPending}</h3>
-            <span className="text-[11px] text-amber-700 font-medium">Dalam proses alur hirarki</span>
+            <p className="text-xs font-bold text-amber-950 uppercase tracking-wider">Perlu Persetujuan</p>
+            <h3 className="text-2xl font-black text-amber-950 mt-1">{totalPending}</h3>
+            <span className="text-[11px] text-amber-900 font-semibold">Dalam proses alur hirarki</span>
           </div>
-          <div className="w-12 h-12 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center font-bold shadow-md">
+          <div className="w-12 h-12 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center font-bold shadow-xs">
             <Hourglass className="w-6 h-6 animate-spin" style={{ animationDuration: '8s' }} />
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-emerald-200 bg-emerald-50/30 shadow-sm flex items-center justify-between">
+        {/* Telah Disetujui */}
+        <div className="bg-emerald-50/70 p-5 rounded-2xl border border-emerald-300 shadow-sm hover:border-emerald-400 transition flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-emerald-800 uppercase tracking-wider">Telah Disetujui</p>
-            <h3 className="text-2xl font-black text-emerald-900 mt-1">{totalApproved}</h3>
-            <span className="text-[11px] text-emerald-700 font-medium">Surat izin terbit</span>
+            <p className="text-xs font-bold text-emerald-950 uppercase tracking-wider">Telah Disetujui</p>
+            <h3 className="text-2xl font-black text-emerald-950 mt-1">{totalApproved}</h3>
+            <span className="text-[11px] text-emerald-900 font-semibold">Surat izin terbit resmi</span>
           </div>
-          <div className="w-12 h-12 bg-emerald-500 text-white rounded-xl flex items-center justify-center font-bold shadow-md">
+          <div className="w-12 h-12 bg-emerald-600 text-white rounded-xl flex items-center justify-center font-bold shadow-xs">
             <CheckCircle2 className="w-6 h-6" />
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-rose-200 bg-rose-50/30 shadow-sm flex items-center justify-between">
+        {/* Ditangguhkan / Ditolak */}
+        <div className="bg-rose-50/70 p-5 rounded-2xl border border-rose-300 shadow-sm hover:border-rose-400 transition flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-rose-800 uppercase tracking-wider">Ditangguhkan / Ditolak</p>
-            <h3 className="text-2xl font-black text-rose-900 mt-1">{totalRejected}</h3>
-            <span className="text-[11px] text-rose-700 font-medium">Perlu penyesuaian/revisi</span>
+            <p className="text-xs font-bold text-rose-950 uppercase tracking-wider">Ditangguhkan / Ditolak</p>
+            <h3 className="text-2xl font-black text-rose-950 mt-1">{totalRejected}</h3>
+            <span className="text-[11px] text-rose-900 font-semibold">Perlu penyesuaian/revisi</span>
           </div>
-          <div className="w-12 h-12 bg-rose-500 text-white rounded-xl flex items-center justify-center font-bold shadow-md">
+          <div className="w-12 h-12 bg-rose-600 text-white rounded-xl flex items-center justify-center font-bold shadow-xs">
             <XCircle className="w-6 h-6" />
           </div>
         </div>
       </div>
 
-      {/* Main Grid: Pending Approvals & Recent Leave Stream */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* Main Grid: Approvals & Leave Stream */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         
         {/* Left Column (2 cols): Permohonan Terbaru */}
         <div className="lg:col-span-2 space-y-6">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             
             {/* Table Header & Controls */}
-            <div className="p-4 bg-slate-900 text-white space-y-3">
+            <div className="p-4 bg-[#023e8a] text-white space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Clock className="w-5 h-5 text-amber-400" />
-                  <h3 className="font-bold text-sm">Daftar Permohonan Cuti Terbaru</h3>
+                  <h3 className="font-bold text-sm">
+                    {isAtasan || isHR ? 'Daftar Permohonan Cuti' : 'Daftar Permohonan Cuti Saya'}
+                  </h3>
                 </div>
                 
                 <button 
                   onClick={() => setActiveTab('persetujuan')}
-                  className="text-xs text-amber-400 hover:underline flex items-center gap-1 font-semibold shrink-0"
+                  className="text-xs text-amber-300 hover:underline flex items-center gap-1 font-semibold shrink-0 cursor-pointer"
                 >
-                  Lihat Semua Panel <ArrowRight className="w-3.5 h-3.5" />
+                  Lihat Panel Persetujuan <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
 
               {/* Subordinate Filter Controls & Search */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-2 border-t border-slate-800 text-xs">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-2 border-t border-[#012f6c] text-xs">
                 
                 {/* Filter Scope Toggle Buttons */}
-                <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 gap-1">
-                  <button
-                    onClick={() => setRecentFilter('SUBORDINATES')}
-                    className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition text-[11px] ${
-                      recentFilter === 'SUBORDINATES'
-                        ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
-                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    Bawahan Langsung & Saya
-                  </button>
+                <div className="flex items-center bg-[#012f6c] p-1 rounded-xl border border-[#023e8a]/50 gap-1 overflow-x-auto">
+                  {(isAtasan || isHR) ? (
+                    <>
+                      <button
+                        onClick={() => setRecentFilter('SUBORDINATES')}
+                        className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition text-[11px] whitespace-nowrap cursor-pointer ${
+                          recentFilter === 'SUBORDINATES'
+                            ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+                            : 'text-slate-200 hover:text-white hover:bg-[#022c5c]'
+                        }`}
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        Bawahan & Saya
+                      </button>
 
-                  {isHighLevelRole ? (
-                    <button
-                      onClick={() => setRecentFilter('ALL')}
-                      className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition text-[11px] ${
-                        recentFilter === 'ALL'
-                          ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
-                          : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                      }`}
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      Semua Pegawai ({currentUser.role})
-                    </button>
+                      <button
+                        onClick={() => setRecentFilter('MY_OWN')}
+                        className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition text-[11px] whitespace-nowrap cursor-pointer ${
+                          recentFilter === 'MY_OWN'
+                            ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+                            : 'text-slate-200 hover:text-white hover:bg-[#022c5c]'
+                        }`}
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        Pengajuan Saya
+                      </button>
+
+                      {isHighLevelRole && (
+                        <button
+                          onClick={() => setRecentFilter('ALL')}
+                          className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition text-[11px] whitespace-nowrap cursor-pointer ${
+                            recentFilter === 'ALL'
+                              ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+                              : 'text-slate-200 hover:text-white hover:bg-[#022c5c]'
+                          }`}
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          Semua Pegawai
+                        </button>
+                      )}
+                    </>
                   ) : (
-                    <span 
-                      className="px-2.5 py-1 text-[10px] text-slate-500 italic font-medium cursor-not-allowed"
-                      title="Akses melihat seluruh pegawai hanya untuk Admin, HR, dan Kadilmilti"
-                    >
-                      (Akses Terbatas Atasan)
+                    <span className="px-3 py-1.5 text-amber-300 font-bold flex items-center gap-1.5 text-[11px]">
+                      <UserCheck className="w-3.5 h-3.5" />
+                      Pengajuan Cuti Akun Saya ({recentPermohonanList.length})
                     </span>
                   )}
                 </div>
 
-                {/* Quick Search */}
-                <div className="relative w-full sm:w-48">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-                  <input
-                    type="text"
-                    placeholder="Cari permohonan..."
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="w-full pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-100 placeholder-slate-500 focus:ring-1 focus:ring-amber-500 focus:outline-none"
-                  />
+                {/* Filter Status Dropdown & Quick Search Input */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  {/* Status Dropdown */}
+                  <div className="relative">
+                    <select
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value)}
+                      className="w-full sm:w-auto pl-3 pr-8 py-1.5 bg-[#012f6c] border border-[#023e8a]/50 rounded-xl text-xs text-slate-100 font-medium focus:ring-1 focus:ring-amber-400 focus:outline-none appearance-none cursor-pointer"
+                      title="Filter status permohonan cuti"
+                    >
+                      <option value="ALL">Semua Status</option>
+                      <option value="MENUNGGU">Semua Menunggu</option>
+                      <option value="MENUNGGU_VERIFIKASI_HR">Menunggu HR</option>
+                      <option value="MENUNGGU_ATASAN_LANGSUNG">Menunggu Atasan</option>
+                      <option value="MENUNGGU_KADILMILTI">Menunggu Kadilmilti</option>
+                      <option value="DISETUJUI">Telah Disetujui</option>
+                      <option value="DITANGGUHKAN">Ditangguhkan</option>
+                      <option value="DITOLAK">Ditolak</option>
+                      <option value="DIBATALKAN">Dibatalkan</option>
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-300 absolute right-2.5 top-2.5 pointer-events-none" />
+                  </div>
+
+                  {/* Search Input */}
+                  <div className="relative w-full sm:w-44">
+                    <Search className="w-3.5 h-3.5 text-slate-300 absolute left-2.5 top-2.5 pointer-events-none" />
+                    <input
+                      type="text"
+                      placeholder="Cari permohonan..."
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      className="w-full pl-8 pr-3 py-1.5 bg-[#012f6c] border border-[#023e8a]/50 rounded-xl text-xs text-slate-100 placeholder-slate-300 focus:ring-1 focus:ring-amber-400 focus:outline-none"
+                    />
+                  </div>
                 </div>
 
               </div>
@@ -301,14 +682,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
               <div className="flex items-center gap-1.5">
                 <Filter className="w-3.5 h-3.5 text-amber-600" />
                 <span>
-                  {recentFilter === 'SUBORDINATES' ? (
-                    <>
-                      Mode Tampilan: <strong>Hanya Bawahan Langsung Saya ({mySubordinates.length} Personel)</strong> & Pengajuan Saya
-                    </>
+                  {!isAtasan && !isHR ? (
+                    <>Mode Tampilan: <strong>Hanya Permohonan Cuti Akun Saya</strong> ({currentUser.nama})</>
+                  ) : recentFilter === 'MY_OWN' ? (
+                    <>Mode Tampilan: <strong>Permohonan Cuti Saya</strong></>
+                  ) : recentFilter === 'SUBORDINATES' ? (
+                    <>Mode Tampilan: <strong>Hanya Bawahan Langsung Saya ({mySubordinates.length} Personel) & Saya</strong></>
                   ) : (
-                    <>
-                      Mode Tampilan: <strong>Seluruh Permohonan Pegawai</strong> (Otoritas Khusus {currentUser.role})
-                    </>
+                    <>Mode Tampilan: <strong>Seluruh Permohonan Pegawai</strong> (Otoritas Khusus {currentUser.role})</>
+                  )}
+                  {statusFilter !== 'ALL' && (
+                    <span className="ml-1.5 px-2 py-0.5 rounded bg-amber-200/90 text-amber-950 font-bold text-[10px]">
+                      Filter: {statusFilter.replace(/_/g, ' ')}
+                    </span>
                   )}
                 </span>
               </div>
@@ -340,7 +726,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                         </td>
                         <td className="p-3">
                           <span className="font-medium text-slate-700 bg-slate-100 px-2 py-0.5 rounded text-[11px]">
-                            {item.jenisCuti.replace('CUTI_', '')}
+                            {(item.jenisCuti || '').replace('CUTI_', '')}
                           </span>
                         </td>
                         <td className="p-3 text-slate-600 font-medium">
@@ -349,28 +735,76 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                         </td>
                         <td className="p-3">{getStatusBadge(item.status)}</td>
                         <td className="p-3 text-right">
-                          <button
-                            onClick={() => {
-                              setSelectedPermohonanId(item.id);
-                              setActiveTab('rekap');
-                            }}
-                            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-[11px] font-semibold transition"
-                          >
-                            Cetak / Detail
-                          </button>
+                          <div className="flex items-center justify-end gap-1.5">
+                            {/* Show Batal Cuti button if request belongs to current user and has not been verified by HR */}
+                            {item.pegawaiId === currentUser.id && item.status === 'MENUNGGU_VERIFIKASI_HR' && (
+                              <button
+                                onClick={() => setCancelModalItem(item)}
+                                className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
+                                title="Batalkan Pengajuan Cuti (Sisa cuti tidak berkurang)"
+                              >
+                                <Ban className="w-3 h-3 text-rose-600" />
+                                Batal Cuti
+                              </button>
+                            )}
+
+                            <button
+                              onClick={() => {
+                                setSelectedPermohonanId(item.id);
+                                setActiveTab('rekap');
+                              }}
+                              className="px-2.5 py-1 bg-[#023e8a] hover:bg-[#012f6c] text-white rounded-lg text-[11px] font-semibold transition cursor-pointer shadow-xs"
+                            >
+                              Cetak / Detail Form
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
                   ) : (
                     <tr>
-                      <td colSpan={6} className="p-8 text-center text-slate-500">
-                        <Users className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                        <p className="font-bold text-slate-700">Tidak ada permohonan cuti ditemukan.</p>
-                        <p className="text-xs text-slate-400 mt-0.5">
-                          {recentFilter === 'SUBORDINATES' 
-                            ? 'Belum ada bawahan langsung Anda yang mengajukan permohonan cuti.' 
-                            : 'Tidak ada data permohonan sesuai pencarian.'}
-                        </p>
+                      <td colSpan={6} className="p-8 sm:p-12 text-center">
+                        <div className="max-w-md mx-auto space-y-3">
+                          <div className="w-14 h-14 mx-auto bg-[#023e8a]/10 text-[#023e8a] rounded-2xl flex items-center justify-center border border-[#023e8a]/20">
+                            <CalendarCheck2 className="w-7 h-7" />
+                          </div>
+                          <div>
+                            <h4 className="font-bold text-sm text-slate-900">
+                              {searchTerm || statusFilter !== 'ALL'
+                                ? 'Tidak Ada Permohonan Sesuai Filter'
+                                : 'Belum Ada Permohonan Cuti'}
+                            </h4>
+                            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                              {searchTerm || statusFilter !== 'ALL'
+                                ? 'Silakan sesuaikan kata kunci pencarian atau ubah filter status untuk melihat data lainnya.'
+                                : recentFilter === 'SUBORDINATES'
+                                ? 'Belum ada permohonan cuti dari personel bawahan langsung Anda pada periode ini.'
+                                : 'Anda belum memiliki permohonan cuti yang aktif saat ini. Mulai ajukan permohonan cuti baru sekarang.'}
+                            </p>
+                          </div>
+                          <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                            {(searchTerm || statusFilter !== 'ALL') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchTerm('');
+                                  setStatusFilter('ALL');
+                                }}
+                                className="px-3.5 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold rounded-xl text-xs transition cursor-pointer"
+                              >
+                                Reset Filter
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('pengajuan')}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#023e8a] hover:bg-[#012f6c] text-white font-bold rounded-xl text-xs shadow-md transition transform active:scale-95 cursor-pointer"
+                            >
+                              <PlusCircle className="w-4 h-4 text-amber-400" />
+                              + Buat Permohonan Baru
+                            </button>
+                          </div>
+                        </div>
                       </td>
                     </tr>
                   )}
@@ -381,39 +815,40 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
         </div>
 
         {/* Right Column (1 col): Subordinates Monitoring & Quick Info */}
-        <div className="space-y-6">
+        <div className="space-y-6 flex flex-col min-w-0">
           
           {/* Subordinates Quick Widget */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-3.5">
               <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
                 <Users className="w-4 h-4 text-amber-600" />
                 Bawahan Langsung Saya ({mySubordinates.length})
               </h3>
               <button 
                 onClick={() => setActiveTab('bawahan')}
-                className="text-xs text-amber-600 hover:underline font-bold"
+                className="text-xs text-amber-600 hover:underline font-bold cursor-pointer"
               >
                 Pantau
               </button>
             </div>
 
             {mySubordinates.length === 0 ? (
-              <p className="text-xs text-slate-500 italic">
+              <p className="text-xs text-slate-500 italic py-2">
                 Anda tidak memiliki bawahan langsung dalam peta struktur saat ini.
               </p>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
                 {mySubordinates.map(sub => {
                   const subLeaves = permohonanList.filter(p => p.pegawaiId === sub.id && (p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN'));
-                  const sisa = sub.kuotaCuti.tahunIni + sub.kuotaCuti.tahunLalu - sub.kuotaCuti.terpakai;
+                  const subKuota = sub.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 };
+                  const sisa = subKuota.tahunIni + subKuota.tahunLalu - subKuota.terpakai;
                   return (
-                    <div key={sub.id} className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between">
-                      <div>
-                        <div className="font-bold text-xs text-slate-900">{sub.nama}</div>
-                        <div className="text-[10px] text-slate-500">{sub.jabatan}</div>
+                    <div key={sub.id} className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between hover:bg-slate-100/70 transition">
+                      <div className="min-w-0 pr-2">
+                        <div className="font-bold text-xs text-slate-900 truncate">{sub.nama}</div>
+                        <div className="text-[10px] text-slate-500 truncate">{sub.jabatan}</div>
                       </div>
-                      <div className="text-right">
+                      <div className="text-right shrink-0">
                         <span className="text-xs font-bold text-slate-800 block">Sisa: {sisa} hr</span>
                         <span className="text-[10px] text-emerald-600 font-semibold">{subLeaves.length} Cuti</span>
                       </div>
@@ -424,48 +859,50 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
             )}
           </div>
 
-          {/* Active Plh Pimpinan & Atasan Delegations */}
-          <div className="bg-gradient-to-br from-slate-900 to-indigo-950 text-white p-5 rounded-2xl border border-indigo-900 shadow-md space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-indigo-800">
-              <h3 className="font-bold text-xs uppercase tracking-wider text-amber-400 flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-amber-400" />
-                Delegasi Plh Pimpinan & Atasan
-              </h3>
-              <button
-                onClick={() => setActiveTab('plh_pimpinan')}
-                className="text-[10px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-2 py-0.5 rounded transition"
-              >
-                Kelola Plh →
-              </button>
-            </div>
-
-            {plhDelegations.filter(d => d.aktif).length === 0 ? (
-              <p className="text-xs text-slate-400 italic">
-                Tidak ada penunjukan Plh pimpinan yang aktif saat ini.
-              </p>
-            ) : (
-              <div className="space-y-2 text-xs">
-                {plhDelegations.filter(d => d.aktif).map(item => (
-                  <div key={item.id} className="p-2.5 bg-indigo-900/60 rounded-xl border border-indigo-700/80 space-y-1">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-amber-300">
-                        {item.jabatanTarget === 'KADILMILTI' ? 'Plh. Kadilmilti' : item.jabatanTarget === 'WAKADILMILTI' ? 'Plh. Wakadilmilti' : 'Plh. Atasan Langsung'}
-                      </span>
-                      <span className="text-[9px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded border border-emerald-500/30 font-mono">
-                        AKTIF
-                      </span>
-                    </div>
-                    <div className="font-bold text-white text-xs">{item.plhNama}</div>
-                    <div className="text-[10px] text-slate-300">Definitif: {item.pejabatDefinitifNama}</div>
-                  </div>
-                ))}
+          {/* Active Plh Pimpinan Delegations */}
+          {['KADILMILTI', 'HR', 'HR_DILMIL', 'HR_DILMILTOR'].includes(currentUser.role) && (
+            <div className="bg-gradient-to-br from-[#023e8a] to-[#012f6c] text-white p-5 rounded-2xl border border-[#023e8a]/50 shadow-md space-y-3">
+              <div className="flex items-center justify-between pb-2 border-b border-[#012f6c]">
+                <h3 className="font-bold text-xs uppercase tracking-wider text-amber-400 flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-amber-400" />
+                  Delegasi Plh Pimpinan
+                </h3>
+                <button
+                  onClick={() => setActiveTab('plh_pimpinan')}
+                  className="text-[10px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-2 py-0.5 rounded transition cursor-pointer"
+                >
+                  Kelola Plh →
+                </button>
               </div>
-            )}
-          </div>
+
+              {plhDelegations.filter(d => d.aktif).length === 0 ? (
+                <p className="text-xs text-slate-400 italic py-1">
+                  Tidak ada penunjukan Plh pimpinan yang aktif saat ini.
+                </p>
+              ) : (
+                <div className="space-y-2 text-xs max-h-48 overflow-y-auto pr-1">
+                  {plhDelegations.filter(d => d.aktif).map(item => (
+                    <div key={item.id} className="p-2.5 bg-indigo-900/60 rounded-xl border border-indigo-700/80 space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold text-amber-300">
+                          {item.jabatanTarget === 'KADILMILTI' ? 'Plh. Kadilmilti' : item.jabatanTarget === 'WAKADILMILTI' ? 'Plh. Wakadilmilti' : 'Plh. Atasan Langsung'}
+                        </span>
+                        <span className="text-[9px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded border border-emerald-500/30 font-mono">
+                          AKTIF
+                        </span>
+                      </div>
+                      <div className="font-bold text-white text-xs">{item.plhNama}</div>
+                      <div className="text-[10px] text-slate-300">Definitif: {item.pejabatDefinitifNama}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Active Plh (Pelaksana Harian) Pemohon Cuti Widget */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-3.5">
               <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
                 <UserCheck className="w-4 h-4 text-amber-600" />
                 Plh Tugas Pemohon Cuti
@@ -476,11 +913,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
             </div>
 
             {permohonanList.filter(p => p.plhNama).length === 0 ? (
-              <p className="text-xs text-slate-500 italic">
+              <p className="text-xs text-slate-500 italic py-2">
                 Belum ada pelimpahan tugas Plh yang terdaftar.
               </p>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
                 {permohonanList
                   .filter(p => p.plhNama)
                   .slice(0, 3)
@@ -504,22 +941,103 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
           </div>
 
           {/* Institutional Info & Hierarchy Explanation */}
-          <div className="bg-slate-900 p-5 rounded-2xl text-white border border-slate-800 space-y-3">
+          <div className="bg-[#023e8a] p-5 rounded-2xl text-white border border-[#023e8a]/50 shadow-md space-y-3.5">
             <div className="flex items-center gap-2 text-amber-400 font-bold text-xs uppercase tracking-wider">
               <ShieldAlert className="w-4 h-4" />
               Alur Persetujuan Cuti Dilmilti
             </div>
-            <ol className="text-xs space-y-2 text-slate-300 pl-4 list-decimal marker:text-amber-400">
-              <li><strong>Pengajuan Pegawai:</strong> Pemohon mengisi formulir permohonan.</li>
-              <li><strong>Verifikasi HR:</strong> Kasubbag Kepegawaian memverifikasi sisa kuota & kelengkapan.</li>
-              <li><strong>Pertimbangan Atasan Langsung:</strong> Atasan memberikan rekomendasi.</li>
-              <li><strong>Keputusan Kadilmilti:</strong> Kepala Pengadilan Militer Tinggi menerbitkan keputusan final & Surat Izin Cuti.</li>
+            <ol className="text-xs space-y-2.5 text-slate-200 pl-4 list-decimal marker:text-amber-400">
+              <li><strong className="text-white">Pengajuan Pegawai:</strong> Pemohon mengisi formulir permohonan.</li>
+              <li><strong className="text-white">Verifikasi HR:</strong> Kasubbag Kepegawaian memverifikasi sisa kuota & kelengkapan berkas.</li>
+              <li><strong className="text-white">Pertimbangan Atasan:</strong> Atasan langsung memberikan rekomendasi pertimbangan.</li>
+              <li><strong className="text-white">Keputusan Kadilmilti:</strong> Kepala Pengadilan Militer Tinggi menerbitkan keputusan & Surat Izin Cuti.</li>
             </ol>
           </div>
 
         </div>
 
       </div>
+
+      {/* CANCELLATION CONFIRMATION MODAL */}
+      {cancelModalItem && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150 space-y-4">
+            
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2 text-rose-600 font-bold text-base">
+                <Ban className="w-5 h-5" />
+                Konfirmasi Pembatalan Cuti
+              </div>
+              <button 
+                onClick={() => setCancelModalItem(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Apakah Anda yakin ingin membatalkan pengajuan cuti ini?
+            </p>
+
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">No. Surat:</span>
+                <span className="font-bold font-mono text-slate-800">{cancelModalItem.nomorSurat}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Jenis Cuti:</span>
+                <span className="font-semibold text-slate-800">{(cancelModalItem?.jenisCuti || '').replace('CUTI_', '')}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tanggal:</span>
+                <span className="font-semibold text-slate-800">{cancelModalItem.tanggalMulai} s/d {cancelModalItem.tanggalSelesai} ({cancelModalItem.jumlahHari} Hari)</span>
+              </div>
+            </div>
+
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-2 text-xs text-emerald-900 font-medium">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <strong>Kuota Cuti Tidak Berkurang:</strong> Dengan membatalkan permohonan ini, sisa kuota cuti tahunan Anda tetap utuh.
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Alasan Pembatalan (Opsional):</label>
+              <textarea
+                rows={2}
+                placeholder="Misal: Rencana kegiatan dibatalkan / Perubahan jadwal kedinasan..."
+                value={cancelReasonInput}
+                onChange={e => setCancelReasonInput(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="pt-2 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setCancelModalItem(null)}
+                className="px-4 py-2 border border-slate-300 text-slate-700 font-semibold rounded-xl text-xs hover:bg-slate-50"
+              >
+                Kembali
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  cancelPermohonan(cancelModalItem.id, cancelReasonInput || 'Dibatalkan oleh Pemohon');
+                  setCancelModalItem(null);
+                  setCancelReasonInput('');
+                }}
+                className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs transition shadow-md flex items-center gap-1.5"
+              >
+                <Ban className="w-4 h-4" />
+                Ya, Batalkan Pengajuan Cuti
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
 
     </div>
   );

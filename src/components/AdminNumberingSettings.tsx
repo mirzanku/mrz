@@ -1,10 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { generateNomorSurat } from '../utils/numbering';
-import { Hash, Settings, FileText, CheckCircle2, RotateCcw, HelpCircle, Layers, Sparkles } from 'lucide-react';
+import { Hash, Settings, FileText, CheckCircle2, RotateCcw, HelpCircle, Layers, Sparkles, AlertCircle } from 'lucide-react';
 
 export const AdminNumberingSettings: React.FC = () => {
-  const { numberingConfig, updateNumberingConfig } = useApp();
+  const { numberingConfig, updateNumberingConfig, currentUser } = useApp();
+
+  if (currentUser.role !== 'ADMIN') {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center space-y-3">
+        <AlertCircle className="w-10 h-10 text-rose-500 mx-auto" />
+        <h2 className="text-lg font-bold text-slate-800">Akses Dibatasi</h2>
+        <p className="text-xs text-slate-500 max-w-md mx-auto">
+          Menu Format Penomoran Surat hanya dapat diakses oleh user dengan role <strong>Administrator</strong>.
+        </p>
+      </div>
+    );
+  }
 
   const [prefix, setPrefix] = useState(numberingConfig.prefix);
   const [kodeKlasifikasi, setKodeKlasifikasi] = useState(numberingConfig.kodeKlasifikasi);
@@ -80,7 +92,7 @@ export const AdminNumberingSettings: React.FC = () => {
     <div className="space-y-6">
       
       {/* Banner Header */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white p-6 rounded-2xl border border-slate-800 shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      <div className="bg-gradient-to-r from-[#023e8a] via-[#012f6c] to-[#0077b6] text-white p-6 rounded-2xl border border-[#023e8a]/50 shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="inline-flex items-center gap-2 bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs px-2.5 py-0.5 rounded-full font-bold">
             <Hash className="w-3.5 h-3.5" />
@@ -170,7 +182,7 @@ export const AdminNumberingSettings: React.FC = () => {
                 value={prefix}
                 onChange={e => setPrefix(e.target.value)}
                 placeholder="Contoh: KPMT.W5-Mil"
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono text-slate-900 font-bold focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono text-slate-900 font-bold focus:ring-2 focus:ring-[#023e8a]"
                 required
               />
               <span className="text-[10px] text-slate-500 mt-1 block">Variabel: {'{PREFIX}'}</span>
@@ -186,7 +198,7 @@ export const AdminNumberingSettings: React.FC = () => {
                 value={kodeKlasifikasi}
                 onChange={e => setKodeKlasifikasi(e.target.value)}
                 placeholder="Contoh: KP5.3 atau CT.01"
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono text-slate-900 font-bold focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono text-slate-900 font-bold focus:ring-2 focus:ring-[#023e8a]"
                 required
               />
               <span className="text-[10px] text-slate-500 mt-1 block">Variabel: {'{KODE}'}</span>
@@ -202,7 +214,7 @@ export const AdminNumberingSettings: React.FC = () => {
                 value={kodeSatker}
                 onChange={e => setKodeSatker(e.target.value)}
                 placeholder="Contoh: W5-Mil"
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono text-slate-900 font-bold focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono text-slate-900 font-bold focus:ring-2 focus:ring-[#023e8a]"
               />
               <span className="text-[10px] text-slate-500 mt-1 block">Variabel: {'{SATKER}'}</span>
             </div>
@@ -215,7 +227,7 @@ export const AdminNumberingSettings: React.FC = () => {
               <select
                 value={digitCounter}
                 onChange={e => setDigitCounter(Number(e.target.value))}
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:ring-2 focus:ring-[#023e8a]"
               >
                 <option value={2}>2 Digit (01, 02, 03...)</option>
                 <option value={3}>3 Digit (001, 002, 003...)</option>
@@ -235,7 +247,7 @@ export const AdminNumberingSettings: React.FC = () => {
                   value={counterTerakhir}
                   onChange={e => setCounterTerakhir(Number(e.target.value))}
                   min={0}
-                  className="w-32 px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold font-mono text-amber-700 text-sm focus:ring-2 focus:ring-amber-500"
+                  className="w-32 px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold font-mono text-amber-700 text-sm focus:ring-2 focus:ring-[#023e8a]"
                   required
                 />
                 <p className="text-xs text-slate-500">
@@ -254,7 +266,7 @@ export const AdminNumberingSettings: React.FC = () => {
                 value={formatTemplate}
                 onChange={e => setFormatTemplate(e.target.value)}
                 placeholder="{NO}/{PREFIX}/{KODE}/{BULAN_ROMAWI}/{TAHUN}"
-                className="w-full px-3 py-2 bg-slate-900 text-amber-400 font-mono text-xs font-bold rounded-xl focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 bg-[#023e8a] text-white font-mono text-xs font-bold rounded-xl border border-[#012f6c] focus:ring-2 focus:ring-amber-400 focus:outline-none"
                 required
               />
 
@@ -301,9 +313,9 @@ export const AdminNumberingSettings: React.FC = () => {
 
         {/* Right Panel: Live Preview Card */}
         <div className="space-y-6">
-          <div className="bg-slate-900 text-white p-6 rounded-2xl border border-slate-800 shadow-md space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-              <h3 className="font-bold text-xs uppercase tracking-wider text-amber-400 flex items-center gap-2">
+          <div className="bg-[#023e8a] text-white p-6 rounded-2xl border border-[#012f6c] shadow-md space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#012f6c]">
+              <h3 className="font-bold text-xs uppercase tracking-wider text-amber-300 flex items-center gap-2">
                 <FileText className="w-4 h-4" />
                 Live Preview Output Penomoran
               </h3>
@@ -312,21 +324,21 @@ export const AdminNumberingSettings: React.FC = () => {
               </span>
             </div>
 
-            <div className="p-4 bg-slate-950 rounded-xl border border-slate-800 space-y-3">
+            <div className="p-4 bg-[#012f6c] rounded-xl border border-[#023e8a] space-y-3">
               <div>
-                <span className="text-[10px] text-slate-400 uppercase font-semibold block">Nomor Terakhir Terbit:</span>
-                <span className="font-mono font-bold text-slate-300 text-sm">{currentSampleNumber}</span>
+                <span className="text-[10px] text-slate-300 uppercase font-semibold block">Nomor Terakhir Terbit:</span>
+                <span className="font-mono font-bold text-slate-200 text-sm">{currentSampleNumber}</span>
               </div>
 
-              <div className="pt-2 border-t border-slate-800/80">
-                <span className="text-[10px] text-amber-400 uppercase font-semibold block">Pengajuan Baru Berikutnya (# {counterTerakhir + 1}):</span>
-                <span className="font-mono font-bold text-amber-400 text-base">{nextSampleNumber}</span>
+              <div className="pt-2 border-t border-[#023e8a]">
+                <span className="text-[10px] text-amber-300 uppercase font-semibold block">Pengajuan Baru Berikutnya (# {counterTerakhir + 1}):</span>
+                <span className="font-mono font-bold text-amber-300 text-base">{nextSampleNumber}</span>
               </div>
             </div>
 
-            <div className="space-y-2 text-xs text-slate-300 bg-slate-800/60 p-3 rounded-xl border border-slate-700/80">
+            <div className="space-y-2 text-xs text-slate-200 bg-[#012f6c] p-3 rounded-xl border border-[#023e8a]">
               <p className="font-bold text-amber-300">Penjelasan Komponen Penomoran:</p>
-              <ul className="list-disc list-inside space-y-1 text-[11px] text-slate-300">
+              <ul className="list-disc list-inside space-y-1 text-[11px] text-slate-200">
                 <li><strong className="text-white">{'{NO}'}:</strong> Counter urut padded ({String(counterTerakhir + 1).padStart(digitCounter, '0')})</li>
                 <li><strong className="text-white">{'{PREFIX}'}:</strong> Kode instansi ({prefix})</li>
                 <li><strong className="text-white">{'{KODE}'}:</strong> Klasifikasi surat ({kodeKlasifikasi})</li>

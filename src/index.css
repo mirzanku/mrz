@@ -1,1 +1,69 @@
 @import "tailwindcss";
+
+@media print {
+  @page {
+    size: legal portrait;
+    size: 215.9mm 355.6mm; /* Exact Legal Paper Size: 8.5 x 14 inches */
+    margin: 8mm 12mm 8mm 12mm;
+  }
+
+  html, body {
+    background: white !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Force hide all navigation, headers, sidebars, modals, toasts, controls, and print-hidden elements */
+  header, 
+  aside, 
+  nav, 
+  .print\:hidden,
+  [role="dialog"] {
+    display: none !important;
+  }
+
+  /* Reset main container layout padding and max widths */
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    overflow: visible !important;
+  }
+
+  .max-w-7xl {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
+
+  .print-page-1 {
+    page-break-after: always !important;
+    break-after: page !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  .print-page-2 {
+    page-break-before: always !important;
+    break-before: page !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+}
+

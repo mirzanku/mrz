@@ -1,4 +1,4 @@
-export type Role = 'ADMIN' | 'HR' | 'KADILMILTI' | 'ATASAN_LANGSUNG' | 'PEGAWAI' | 'KADILMILTOR' | 'HR_DILMILTOR';
+export type Role = 'ADMIN' | 'HR' | 'KADILMILTI' | 'ATASAN_LANGSUNG' | 'PEGAWAI' | 'KADILMIL' | 'HR_DILMIL' | 'KADILMILTOR' | 'HR_DILMILTOR';
 
 export type KategoriPegawai = 'TNI' | 'PNS' | 'PPNPN';
 
@@ -10,7 +10,8 @@ export type StatusPengajuan =
   | 'DISETUJUI'
   | 'DISETUJUI_DENGAN_PERUBAHAN'
   | 'DITANGGUHKAN'
-  | 'DITOLAK';
+  | 'DITOLAK'
+  | 'DIBATALKAN';
 
 export type JenisCuti = 
   | 'CUTI_TAHUNAN'
@@ -44,6 +45,7 @@ export interface Pegawai {
   kuotaCuti: KuotaCuti;
   fotoUrl?: string;
   ttdDigitalUrl?: string; // Base64 or image URL untuk Tanda Tangan Elektronik / QR TTE
+  stempelDigitalUrl?: string; // Base64 or image URL untuk Stempel Personel (jika ada)
 }
 
 export interface PlhDelegation {
@@ -74,6 +76,14 @@ export interface TanggapanApproval {
   tanggalAction: string;
 }
 
+export type LokasiPelaksanaanCuti = 'DALAM_NEGERI' | 'LUAR_NEGERI';
+
+export type KategoriCutiSakit = 
+  | 'SAKIT_1_HARI' 
+  | 'SAKIT_LEBIH_1_HARI' 
+  | 'KEGUGURAN' 
+  | 'KECELAKAAN_TUGAS';
+
 export interface PermohonanCuti {
   id: string;
   nomorSurat: string;
@@ -93,6 +103,15 @@ export interface PermohonanCuti {
   status: StatusPengajuan;
   tanggalPengajuan: string;
   lampiranUrl?: string;
+
+  // Ketentuan Peraturan BKN No. 7 Tahun 2021
+  lokasiCuti?: LokasiPelaksanaanCuti; // 'DALAM_NEGERI' | 'LUAR_NEGERI' (PPK Approval required)
+  kategoriCutiSakit?: KategoriCutiSakit;
+  suratDokterNomor?: string;
+  suratDokterPenerbit?: string;
+  suratDokterTanggal?: string;
+  timPengujiKesehatan?: boolean; // Untuk perpanjangan 6 bulan (Angka III.C.6)
+  izinSementaraLuarNegeri?: boolean; // Angka IV.4 dalam hal mendesak
   
   // Pelaksana Harian (Plh) Delegation
   plhPegawaiId?: string;
@@ -109,6 +128,7 @@ export interface PermohonanCuti {
   verifikasiHr?: TanggapanApproval;
   persetujuanAtasanLangsung?: TanggapanApproval;
   keputusanKadilmilti?: TanggapanApproval;
+  alasanBatal?: string;
 }
 
 export interface NotificationItem {
@@ -149,5 +169,37 @@ export interface InstansiConfig {
   noTelp: string;       // e.g. "(0411) 512345"
   kota: string;         // e.g. "Makassar"
   logoUrl?: string;     // Base64 or URL image logo instansi
+  stempelUrl?: string;  // Base64 or URL image Cap Stempel Dinas Resmi Satker
+  
+  // Global Signature & Stamp Positioning (Page 1)
+  applicantSigTop?: number;
+  applicantSigScale?: number;
+  atasanSigTop?: number;
+  atasanSigScale?: number;
+  kadilmiltiSigTop?: number;
+  kadilmiltiSigScale?: number;
+  stempelTop?: number;
+  stempelLeft?: number;
+  stempelScale?: number;
+
+  // Global Signature & Stamp Positioning (Page 2)
+  kadilmiltiSig2Top?: number;
+  kadilmiltiSig2Scale?: number;
+  stempel2Top?: number;
+  stempel2Left?: number;
+  stempel2Scale?: number;
+
+  // Global Logo Positioning & Scale (Kop Surat Page 2)
+  logoSize?: number;
+  logoTop?: number;
+  logoLeft?: number;
+
+  // Global Logo Positioning & Scale (Kop Surat Page 1)
+  logo1Size?: number;
+  logo1Top?: number;
+  logo1Left?: number;
+
+  // Applicant Signature Gap (Page 1)
+  applicantSigGap?: number;
 }
 

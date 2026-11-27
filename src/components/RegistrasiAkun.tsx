@@ -4,6 +4,19 @@ import { UserPlus, ShieldCheck, Search, KeyRound, CheckCircle2, AlertCircle, Eye
 
 export const RegistrasiAkun: React.FC = () => {
   const { pegawaiList, updatePegawai, currentUser } = useApp();
+
+  if (currentUser.role !== 'ADMIN') {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center space-y-3">
+        <AlertCircle className="w-10 h-10 text-rose-500 mx-auto" />
+        <h2 className="text-lg font-bold text-slate-800">Akses Dibatasi</h2>
+        <p className="text-xs text-slate-500 max-w-md mx-auto">
+          Menu Registrasi Akun / Password hanya dapat diakses oleh user dengan role <strong>Administrator</strong>.
+        </p>
+      </div>
+    );
+  }
+
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedPegawaiId, setSelectedPegawaiId] = useState<string>(currentUser.id);
   const [username, setUsername] = useState<string>(currentUser.username || currentUser.nipNrp);
@@ -69,15 +82,15 @@ export const RegistrasiAkun: React.FC = () => {
   };
 
   const filteredPegawai = pegawaiList.filter(p =>
-    p.nama.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    p.nipNrp.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (p.nama || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (p.nipNrp || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
     (p.username && p.username.toLowerCase().includes(searchTerm.toLowerCase()))
   );
 
   return (
     <div className="space-y-6">
       {/* Top Header Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 p-6 rounded-2xl text-white shadow-xl border border-slate-700/80 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-gradient-to-r from-[#023e8a] via-[#012f6c] to-[#0077b6] p-6 rounded-2xl text-white shadow-xl border border-[#023e8a]/50 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-400 bg-amber-500/15 border border-amber-500/30 px-3 py-1 rounded-full mb-2">
             <ShieldCheck className="w-4 h-4" />
@@ -268,9 +281,9 @@ export const RegistrasiAkun: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleSelectPegawai(p.id)}
-                        className="bg-slate-900 hover:bg-slate-800 text-white font-bold px-3 py-1.5 rounded-lg text-xs transition"
+                        className="bg-[#023e8a] hover:bg-[#012f6c] text-white font-bold px-3 py-1.5 rounded-lg text-xs transition cursor-pointer"
                       >
-                        Atur
+                        Atur Akun
                       </button>
                     </td>
                   </tr>

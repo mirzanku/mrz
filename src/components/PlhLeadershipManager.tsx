@@ -22,6 +22,20 @@ export const PlhLeadershipManager: React.FC = () => {
   const [tanggalMulai, setTanggalMulai] = useState('');
   const [tanggalSelesai, setTanggalSelesai] = useState('');
 
+  // Guard: KADILMILTI and HR roles can access delegasi pimpinan
+  const allowedRoles = ['KADILMILTI', 'HR', 'HR_DILMIL', 'HR_DILMILTOR'];
+  if (!allowedRoles.includes(currentUser.role)) {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center space-y-3">
+        <AlertCircle className="w-10 h-10 text-rose-500 mx-auto" />
+        <h3 className="font-bold text-slate-800 text-base">Akses Terbatas</h3>
+        <p className="text-xs text-slate-500 max-w-md mx-auto">
+          Menu Pengelolaan Delegasi Plh Pimpinan hanya dapat diakses oleh user dengan role <strong>Kadilmilti / HR</strong>.
+        </p>
+      </div>
+    );
+  }
+
   // Handle Target Position Selection change to auto-fill official
   const handlePositionChange = (target: 'KADILMILTI' | 'WAKADILMILTI' | 'ATASAN_LANGSUNG') => {
     setJabatanTarget(target);
@@ -29,7 +43,7 @@ export const PlhLeadershipManager: React.FC = () => {
       const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI');
       if (kadilmilti) setPejabatDefinitifId(kadilmilti.id);
     } else if (target === 'WAKADILMILTI') {
-      const wakadilmilti = pegawaiList.find(p => p.jabatan.toLowerCase().includes('wakil'));
+      const wakadilmilti = pegawaiList.find(p => (p.jabatan || '').toLowerCase().includes('wakil'));
       if (wakadilmilti) setPejabatDefinitifId(wakadilmilti.id);
     } else {
       setPejabatDefinitifId('');
@@ -91,7 +105,7 @@ export const PlhLeadershipManager: React.FC = () => {
     <div className="space-y-6">
       
       {/* Header Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-6 rounded-2xl border border-indigo-950/80 shadow-md flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      <div className="bg-gradient-to-r from-[#023e8a] via-[#012f6c] to-[#0077b6] text-white p-6 rounded-2xl border border-[#023e8a]/50 shadow-md flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="inline-flex items-center gap-2 bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs px-2.5 py-0.5 rounded-full font-bold">
             <ShieldCheck className="w-3.5 h-3.5" />
@@ -136,7 +150,7 @@ export const PlhLeadershipManager: React.FC = () => {
               <select
                 value={jabatanTarget}
                 onChange={e => handlePositionChange(e.target.value as any)}
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900 focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900 focus:ring-2 focus:ring-[#023e8a]"
               >
                 <option value="KADILMILTI">Plh. Kepala Pengadilan Militer Tinggi (Kadilmilti)</option>
                 <option value="WAKADILMILTI">Plh. Wakil Kepala Dilmilti (Wakadilmilti)</option>
@@ -150,7 +164,7 @@ export const PlhLeadershipManager: React.FC = () => {
               <select
                 value={pejabatDefinitifId}
                 onChange={e => setPejabatDefinitifId(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900 focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900 focus:ring-2 focus:ring-[#023e8a]"
               >
                 <option value="">-- Pilih Pejabat Definitif --</option>
                 {pegawaiList.map(p => (
@@ -167,7 +181,7 @@ export const PlhLeadershipManager: React.FC = () => {
               <select
                 value={plhPegawaiId}
                 onChange={e => setPlhPegawaiId(e.target.value)}
-                className="w-full px-3 py-2 bg-amber-50/60 border border-amber-300 rounded-xl font-bold text-slate-900 focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 bg-amber-50/60 border border-amber-300 rounded-xl font-bold text-slate-900 focus:ring-2 focus:ring-[#023e8a]"
               >
                 <option value="">-- Pilih Personel Yang Diberi Mandat Plh --</option>
                 {pegawaiList
@@ -188,7 +202,7 @@ export const PlhLeadershipManager: React.FC = () => {
                 value={alasanPenunjukan}
                 onChange={e => setAlasanPenunjukan(e.target.value)}
                 placeholder="Contoh: Kadilmilti menghadiri Rapim Mahkamah Agung / Cuti Tahunan"
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-[#023e8a]"
               />
             </div>
 
@@ -329,12 +343,12 @@ export const PlhLeadershipManager: React.FC = () => {
 
       {/* Tabel Riwayat Penunjukan Plh */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
-          <h3 className="font-bold text-xs uppercase tracking-wider flex items-center gap-2 text-amber-400">
+        <div className="p-4 bg-[#023e8a] text-white flex items-center justify-between border-b border-[#012f6c]">
+          <h3 className="font-bold text-xs uppercase tracking-wider flex items-center gap-2 text-amber-300">
             <FileText className="w-4 h-4" />
             Daftar SK & Riwayat Delegasi Pelaksana Harian (Plh)
           </h3>
-          <span className="text-xs text-slate-400 font-mono">
+          <span className="text-xs text-slate-200 font-mono">
             Total {plhDelegations.length} Data Delegasi
           </span>
         </div>

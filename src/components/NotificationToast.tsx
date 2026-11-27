@@ -45,7 +45,7 @@ export const NotificationToast: React.FC = () => {
         initial={{ opacity: 0, y: -50, scale: 0.95 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: -20, scale: 0.95 }}
-        className="fixed top-20 right-6 z-50 max-w-md w-full"
+        className="fixed top-20 right-6 z-50 max-w-md w-full print:hidden"
       >
         <div className={`p-4 rounded-xl border-l-4 shadow-xl backdrop-blur-md ${getBorderColor()} text-slate-800 flex items-start gap-3 relative`}>
           {getIcon()}

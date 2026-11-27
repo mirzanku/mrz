@@ -4,19 +4,50 @@ export const INITIAL_INSTANSI_CONFIG: InstansiConfig = {
   namaInstansi: 'PENGADILAN MILITER TINGGI V MAKASSAR',
   kementerian: 'MAHKAMAH AGUNG REPUBLIK INDONESIA',
   ditjen: 'DIREKTORAT JENDERAL BADAN PERADILAN MILITER DAN PERADILAN TATA USAHA NEGARA',
-  alamat: 'Jl. Laksda Muda Adisucipto Km. 8, Daya, Makassar',
+  alamat: 'Jalan Metro Tanjung Bunga Kompleks Mall Phinisi Point Makassar Sulawesi Selatan 90121',
   website: 'www.dilmilti5-makassar.go.id',
-  email: 'dilmilti5_makassar@mahkamahagung.go.id',
+  email: 'dilmiti5makassar@gmail.com',
   noTelp: '(0411) 512345',
   kota: 'Makassar',
-  logoUrl: ''
+  logoUrl: '',
+  stempelUrl: `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200' width='200' height='200'><circle cx='100' cy='100' r='92' fill='none' stroke='%232563eb' stroke-width='4' stroke-dasharray='180 3'/><circle cx='100' cy='100' r='86' fill='none' stroke='%232563eb' stroke-width='1.5'/><circle cx='100' cy='100' r='58' fill='none' stroke='%232563eb' stroke-width='1.5'/><circle cx='100' cy='100' r='54' fill='none' stroke='%232563eb' stroke-width='2'/><path id='tP1' d='M 18,100 A 82,82 0 1,1 182,100' fill='none'/><text fill='%232563eb' font-size='9' font-weight='bold' font-family='Arial, sans-serif'><textPath href='%23tP1' startOffset='50%' text-anchor='middle'>PENGADILAN MILITER TINGGI V</textPath></text><path id='tP2' d='M 182,100 A 82,82 0 0,1 18,100' fill='none'/><text fill='%232563eb' font-size='9' font-weight='bold' font-family='Arial, sans-serif'><textPath href='%23tP2' startOffset='50%' text-anchor='middle'>★ MAKASSAR ★</textPath></text><polygon points='100,70 107,86 124,86 110,96 116,112 100,102 84,112 90,96 76,86 93,86' fill='%232563eb'/><text x='100' y='130' fill='%232563eb' font-size='7.5' font-weight='bold' font-family='Arial, sans-serif' text-anchor='middle'>MAHKAMAH AGUNG</text></svg>`,
+  
+  // Standard positions
+  applicantSigTop: -24,
+  applicantSigScale: 56,
+  atasanSigTop: -32,
+  atasanSigScale: 64,
+  kadilmiltiSigTop: -32,
+  kadilmiltiSigScale: 72,
+  stempelTop: -32,
+  stempelLeft: 4,
+  stempelScale: 80,
+
+  kadilmiltiSig2Top: -40,
+  kadilmiltiSig2Scale: 96,
+  stempel2Top: -40,
+  stempel2Left: 8,
+  stempel2Scale: 104,
+
+  // Default logo positioning Page 2
+  logoSize: 80,
+  logoTop: 0,
+  logoLeft: 0,
+
+  // Default logo positioning Page 1
+  logo1Size: 72,
+  logo1Top: 0,
+  logo1Left: 0,
+
+  // Default applicant signature gap Page 1
+  applicantSigGap: 32
 };
 
 export const INITIAL_NUMBERING_CONFIG: NumberingFormatConfig = {
   prefix: 'KPMT.W5-Mil',
   kodeKlasifikasi: 'KP5.3',
   formatTemplate: '{NO}/{PREFIX}/{KODE}/{BULAN_ROMAWI}/{TAHUN}',
-  counterTerakhir: 3,
+  counterTerakhir: 4,
   digitCounter: 3,
   kodeSatker: 'W5-Mil'
 };
@@ -71,9 +102,25 @@ export const INITIAL_PLH_DELEGATIONS: PlhDelegation[] = [
 
 export const INITIAL_PEGAWAI: Pegawai[] = [
   {
+    id: 'ADM01',
+    nipNrp: '199001012020011001',
+    username: 'admin',
+    password: 'password123',
+    nama: 'Administrator Sistem',
+    kategori: 'PNS',
+    pangkatGolongan: 'Penata (III/c)',
+    jabatan: 'Administrator IT & Sistem',
+    unitBagian: 'Kesekretariatan',
+    email: 'admin@dilmilti.go.id',
+    noHp: '081299887766',
+    atasanLangsungId: 'P005',
+    role: 'ADMIN',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+  },
+  {
     id: 'P000',
     nipNrp: '198901012012121001',
-    username: 'admin',
+    username: 'admin.it',
     password: 'password123',
     nama: 'Ahmad Syarif, S.T. (Admin IT)',
     kategori: 'PNS',
@@ -101,7 +148,8 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     noHp: '081122334455',
     atasanLangsungId: null,
     role: 'KADILMILTI',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 2 }
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 },
+    ttdDigitalUrl: `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 120' width='300' height='120'><path d='M 20 80 Q 50 10, 90 60 T 160 30 T 220 70 Q 250 100, 280 40' fill='none' stroke='%231e293b' stroke-width='4' stroke-linecap='round'/><path d='M 60 70 L 240 70' fill='none' stroke='%231e293b' stroke-width='3' stroke-linecap='round'/><path d='M 120 40 Q 150 90, 190 20' fill='none' stroke='%231e293b' stroke-width='3.5'/></svg>`
   },
   {
     id: 'P002',
@@ -117,7 +165,7 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     noHp: '081299887766',
     atasanLangsungId: 'P001',
     role: 'ATASAN_LANGSUNG',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 4, tahunSebelumnya: 0, terpakai: 3 }
+    kuotaCuti: { tahunIni: 12, tahunLalu: 4, tahunSebelumnya: 0, terpakai: 0 }
   },
   // 2. UNSUR PELAKSANA (HAKIM MILITER TINGGI)
   {
@@ -150,7 +198,7 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     noHp: '081344556677',
     atasanLangsungId: 'P001',
     role: 'PEGAWAI',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 5, tahunSebelumnya: 0, terpakai: 2 }
+    kuotaCuti: { tahunIni: 12, tahunLalu: 5, tahunSebelumnya: 0, terpakai: 0 }
   },
   {
     id: 'P012',
@@ -166,7 +214,7 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     noHp: '081566778899',
     atasanLangsungId: 'P001',
     role: 'PEGAWAI',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 1 }
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
   },
   // 3. UNSUR KEPANITERAAN
   {
@@ -232,7 +280,7 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     noHp: '081377665544',
     atasanLangsungId: 'P002',
     role: 'HR',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 5, tahunSebelumnya: 0, terpakai: 1 }
+    kuotaCuti: { tahunIni: 12, tahunLalu: 5, tahunSebelumnya: 0, terpakai: 0 }
   },
   {
     id: 'P006',
@@ -248,7 +296,7 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     noHp: '081633221100',
     atasanLangsungId: 'P002',
     role: 'ATASAN_LANGSUNG',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 4 }
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
   },
   {
     id: 'P014',
@@ -280,7 +328,7 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     noHp: '081999001122',
     atasanLangsungId: 'P003',
     role: 'PEGAWAI',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 1 }
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
   },
   {
     id: 'P016',
@@ -312,7 +360,7 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     noHp: '081544332211',
     atasanLangsungId: 'P003',
     role: 'HR',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 2 }
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
   },
   // 5. KEPALA & HR PENGADILAN MILITER TINGKAT PERTAMA (DILMILTOR)
   {
@@ -328,8 +376,8 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     email: 'dilmiltor.makassar@mahkamahagung.go.id',
     noHp: '081234567999',
     atasanLangsungId: 'P001',
-    role: 'KADILMILTOR',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 1 }
+    role: 'KADILMIL',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
   },
   {
     id: 'P021',
@@ -339,12 +387,12 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     nama: 'Mayor Chk Zainal Abidin, S.H.',
     kategori: 'TNI',
     pangkatGolongan: 'Mayor Chk',
-    jabatan: 'Kasubbag Kepegawaian / HR Dilmiltor III-16 Makassar',
+    jabatan: 'Kasubbag Kepegawaian / HR Dilmil III-16 Makassar',
     unitBagian: 'Pengadilan Militer III-16 Makassar',
     email: 'hr.dilmiltormakassar@mahkamahagung.go.id',
     noHp: '081234567888',
     atasanLangsungId: 'P020',
-    role: 'HR_DILMILTOR',
+    role: 'HR_DILMIL',
     kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
   },
   {
@@ -355,13 +403,13 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     nama: 'Letkol Chk Satria Wibowo, S.H., M.H.',
     kategori: 'TNI',
     pangkatGolongan: 'Letkol Chk',
-    jabatan: 'Kepala Pengadilan Militer III-17 Manado (Kadilmiltor)',
+    jabatan: 'Kepala Pengadilan Militer III-17 Manado (Kadilmil)',
     unitBagian: 'Pengadilan Militer III-17 Manado',
     email: 'dilmiltor.manado@mahkamahagung.go.id',
     noHp: '081344556777',
     atasanLangsungId: 'P001',
-    role: 'KADILMILTOR',
-    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 2 }
+    role: 'KADILMIL',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
   },
   {
     id: 'P023',
@@ -371,158 +419,148 @@ export const INITIAL_PEGAWAI: Pegawai[] = [
     nama: 'Kapt Chk Markus Tetelepta, S.H.',
     kategori: 'TNI',
     pangkatGolongan: 'Kapten Chk',
-    jabatan: 'Kasubbag Kepegawaian / HR Dilmiltor III-17 Manado',
+    jabatan: 'Kasubbag Kepegawaian / HR Dilmil III-17 Manado',
     unitBagian: 'Pengadilan Militer III-17 Manado',
     email: 'hr.dilmiltormanado@mahkamahagung.go.id',
-    noHp: '081344556666',
+    noHp: '081766554433',
     atasanLangsungId: 'P022',
-    role: 'HR_DILMILTOR',
+    role: 'HR_DILMIL',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+  },
+  {
+    id: 'P024',
+    nipNrp: '11980078900123',
+    username: 'jacobus.thenu',
+    password: 'password123',
+    nama: 'Letkol Chk Jacobus Thenu, S.H., M.H.',
+    kategori: 'TNI',
+    pangkatGolongan: 'Letkol Chk',
+    jabatan: 'Kepala Pengadilan Militer III-18 Ambon (Kadilmil)',
+    unitBagian: 'Pengadilan Militer III-18 Ambon',
+    email: 'dilmiltor.ambon@mahkamahagung.go.id',
+    noHp: '081388776655',
+    atasanLangsungId: 'P001',
+    role: 'KADILMIL',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+  },
+  {
+    id: 'P025',
+    nipNrp: '21110056780994',
+    username: 'abraham.pattinama',
+    password: 'password123',
+    nama: 'Kapten Chk Abraham Pattinama, S.H.',
+    kategori: 'TNI',
+    pangkatGolongan: 'Kapten Chk',
+    jabatan: 'Kasubbag Kepegawaian / HR Dilmil III-18 Ambon',
+    unitBagian: 'Pengadilan Militer III-18 Ambon',
+    email: 'hr.dilmiltorambon@mahkamahagung.go.id',
+    noHp: '081388775544',
+    atasanLangsungId: 'P024',
+    role: 'HR_DILMIL',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+  },
+  {
+    id: 'P026',
+    nipNrp: '11970034560882',
+    username: 'suparman.kendari',
+    password: 'password123',
+    nama: 'Letkol Chk Suparman, S.H., M.H.',
+    kategori: 'TNI',
+    pangkatGolongan: 'Letkol Chk',
+    jabatan: 'Kepala Pengadilan Militer III-19 Kendari (Kadilmil)',
+    unitBagian: 'Pengadilan Militer III-19 Kendari',
+    email: 'dilmiltor.kendari@mahkamahagung.go.id',
+    noHp: '081299881122',
+    atasanLangsungId: 'P001',
+    role: 'KADILMIL',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+  },
+  {
+    id: 'P027',
+    nipNrp: '21120067890115',
+    username: 'laode.imran',
+    password: 'password123',
+    nama: 'Kapten Chk La Ode Imran, S.H.',
+    kategori: 'TNI',
+    pangkatGolongan: 'Kapten Chk',
+    jabatan: 'Kasubbag Kepegawaian / HR Dilmil III-19 Kendari',
+    unitBagian: 'Pengadilan Militer III-19 Kendari',
+    email: 'hr.dilmiltorkendari@mahkamahagung.go.id',
+    noHp: '081299882233',
+    atasanLangsungId: 'P026',
+    role: 'HR_DILMIL',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+  },
+  {
+    id: 'P028',
+    nipNrp: '11960090120334',
+    username: 'yefta.yulius',
+    password: 'password123',
+    nama: 'Letkol Chk Yefta Yulius, S.H., M.H.',
+    kategori: 'TNI',
+    pangkatGolongan: 'Letkol Chk',
+    jabatan: 'Kepala Pengadilan Militer III-20 Manokwari (Kadilmil)',
+    unitBagian: 'Pengadilan Militer III-20 Manokwari',
+    email: 'dilmiltor.manokwari@mahkamahagung.go.id',
+    noHp: '081377889900',
+    atasanLangsungId: 'P001',
+    role: 'KADILMIL',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+  },
+  {
+    id: 'P029',
+    nipNrp: '21130078900226',
+    username: 'markus.wambrauw',
+    password: 'password123',
+    nama: 'Kapten Chk Markus Wambrauw, S.H.',
+    kategori: 'TNI',
+    pangkatGolongan: 'Kapten Chk',
+    jabatan: 'Kasubbag Kepegawaian / HR Dilmil III-20 Manokwari',
+    unitBagian: 'Pengadilan Militer III-20 Manokwari',
+    email: 'hr.dilmiltormanokwari@mahkamahagung.go.id',
+    noHp: '081377889911',
+    atasanLangsungId: 'P028',
+    role: 'HR_DILMIL',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+  },
+  {
+    id: 'P030',
+    nipNrp: '11950012340556',
+    username: 'fransiskus.xa',
+    password: 'password123',
+    nama: 'Letkol Chk Fransiskus Xaverius, S.H., M.H.',
+    kategori: 'TNI',
+    pangkatGolongan: 'Letkol Chk',
+    jabatan: 'Kepala Pengadilan Militer III-21 Jayapura (Kadilmil)',
+    unitBagian: 'Pengadilan Militer III-21 Jayapura',
+    email: 'dilmiltor.jayapura@mahkamahagung.go.id',
+    noHp: '081266778899',
+    atasanLangsungId: 'P001',
+    role: 'KADILMIL',
+    kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
+  },
+  {
+    id: 'P031',
+    nipNrp: '21140089010337',
+    username: 'yohanis.rumayomi',
+    password: 'password123',
+    nama: 'Kapten Chk Yohanis Rumayomi, S.H.',
+    kategori: 'TNI',
+    pangkatGolongan: 'Kapten Chk',
+    jabatan: 'Kasubbag Kepegawaian / HR Dilmil III-21 Jayapura',
+    unitBagian: 'Pengadilan Militer III-21 Jayapura',
+    email: 'hr.dilmiltorjayapura@mahkamahagung.go.id',
+    noHp: '081266778800',
+    atasanLangsungId: 'P030',
+    role: 'HR_DILMIL',
     kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }
   }
 ];
 
 export const INITIAL_PERMOHONAN: PermohonanCuti[] = [
   {
-    id: 'CUTI-2026-004',
-    nomorSurat: 'W1-Mil01/112/CT.01/VII/2026',
-    pegawaiId: 'P010',
-    namaPegawai: 'Sugeng Aryanto, S.H., M.H.',
-    nipNrp: '11980058680275',
-    pangkatGolongan: 'Kolonel Chk',
-    jabatan: 'Hakim Militer Tinggi',
-    unitBagian: 'Unsur Pelaksana (Hakim)',
-    jenisCuti: 'CUTI_TAHUNAN',
-    alasanCuti: 'Menghadiri wisuda putri sulung dan keperluan keluarga.',
-    tanggalMulai: '2026-08-10',
-    tanggalSelesai: '2026-08-14',
-    jumlahHari: 5,
-    alamatSelamaCuti: 'Jl. Diponegoro No. 12, Surabaya, Jawa Timur',
-    noHpSelamaCuti: '081233445566',
-    status: 'MENUNGGU_KADILMILTI',
-    tanggalPengajuan: '2026-07-29',
-    plhPegawaiId: 'P011',
-    plhNama: 'Agus Husin, S.H. , M.H.',
-    plhNipNrp: '636562',
-    plhJabatan: 'Hakim Militer Tinggi',
-    plhPersetujuan: {
-      disetujui: true,
-      catatan: 'Siap mengambil alih penetapan jadwal sidang dan perkara.',
-      tanggalAction: '2026-07-29 08:30'
-    },
-    verifikasiHr: {
-      olehPegawaiId: 'P005',
-      namaPegawai: 'Afni Syafaatun, S.A.P., M.A.P.',
-      jabatan: 'Kasubbag Kepegawaian dan Teknologi Informasi',
-      level: 'HR',
-      keputusan: 'SETUJU',
-      catatan: 'Berkas lengkap. Kuota cuti tahunan Hakim Militer Tinggi mencukupi.',
-      tanggalAction: '2026-07-29 09:15'
-    },
-    persetujuanAtasanLangsung: {
-      olehPegawaiId: 'P001',
-      namaPegawai: 'Sultan, S.H.',
-      jabatan: 'Kepala Pengadilan Militer Tinggi V Makassar',
-      level: 'ATASAN_LANGSUNG',
-      keputusan: 'SETUJU',
-      catatan: 'Atasan langsung Hakim Militer Tinggi (Kadilmilti) menyetujui.',
-      tanggalAction: '2026-07-29 10:00'
-    }
-  },
-  {
     id: 'CUTI-2026-001',
-    nomorSurat: 'W1-Mil01/102/CT.01/VII/2026',
-    pegawaiId: 'P015',
-    namaPegawai: 'Muhammad Imam S, S.H.',
-    nipNrp: '199205302019031006',
-    pangkatGolongan: 'Penata Muda Tingkat I (III/b)',
-    jabatan: 'Kasubbag Rencana Program dan Anggaran',
-    unitBagian: 'Subbagian Rencana Program dan Anggaran',
-    jenisCuti: 'CUTI_TAHUNAN',
-    alasanCuti: 'Acara pernikahan adik kandung di Jawa Tengah dan bersilaturahmi dengan keluarga besar.',
-    tanggalMulai: '2026-08-03',
-    tanggalSelesai: '2026-08-07',
-    jumlahHari: 5,
-    alamatSelamaCuti: 'Jl. Pemuda No. 45, Magelang, Jawa Tengah',
-    noHpSelamaCuti: '081999001122',
-    status: 'MENUNGGU_ATASAN_LANGSUNG',
-    tanggalPengajuan: '2026-07-27',
-    plhPegawaiId: 'P016',
-    plhNama: 'Allen Farlianso, S.E.',
-    plhNipNrp: '199406232020121004',
-    plhJabatan: 'Kasubbag Keuangan dan Pelaporan',
-    plhPersetujuan: {
-      disetujui: true,
-      catatan: 'Bersedia mendampingi dan melaksanakan tugas harian anggaran selama ybs cuti.',
-      tanggalAction: '2026-07-27 09:30'
-    },
-    verifikasiHr: {
-      olehPegawaiId: 'P005',
-      namaPegawai: 'Afni Syafaatun, S.A.P., M.A.P.',
-      jabatan: 'Kasubbag Kepegawaian dan Teknologi Informasi',
-      level: 'HR',
-      keputusan: 'SETUJU',
-      catatan: 'Berkas lengkap. Sisa kuota cuti tahunan ybs mencukupi.',
-      tanggalAction: '2026-07-27 10:15'
-    }
-  },
-  {
-    id: 'CUTI-2026-002',
-    nomorSurat: 'W1-Mil01/105/CT.01/VII/2026',
-    pegawaiId: 'P016',
-    namaPegawai: 'Allen Farlianso, S.E.',
-    nipNrp: '199406232020121004',
-    pangkatGolongan: 'Penata Muda Tingkat I (III/b)',
-    jabatan: 'Kasubbag Keuangan dan Pelaporan',
-    unitBagian: 'Subbagian Keuangan dan Pelaporan',
-    jenisCuti: 'CUTI_ALASAN_PENTING',
-    alasanCuti: 'Orang tua kandung sakit keras dan memerlukan pendampingan di rumah sakit.',
-    tanggalMulai: '2026-08-10',
-    tanggalSelesai: '2026-08-12',
-    jumlahHari: 3,
-    alamatSelamaCuti: 'Jl. Riau No. 12, Bandung, Jawa Barat',
-    noHpSelamaCuti: '081211223344',
-    status: 'DISETUJUI',
-    tanggalPengajuan: '2026-07-20',
-    plhPegawaiId: 'P014',
-    plhNama: 'Andi Adzan Mirzan, S.Kom., M.M.',
-    plhNipNrp: '198503092009041001',
-    plhJabatan: 'Kasubbag Tata Usaha dan Rumah Tangga',
-    plhPersetujuan: {
-      disetujui: true,
-      catatan: 'Siap memback-up dan melaksanakan tugas selama ybs cuti.',
-      tanggalAction: '2026-07-20 11:00'
-    },
-    verifikasiHr: {
-      olehPegawaiId: 'P005',
-      namaPegawai: 'Afni Syafaatun, S.A.P., M.A.P.',
-      jabatan: 'Kasubbag Kepegawaian dan Teknologi Informasi',
-      level: 'HR',
-      keputusan: 'SETUJU',
-      catatan: 'Dokumen pendukung / surat keterangan rawat inap RS terlampir.',
-      tanggalAction: '2026-07-20 14:00'
-    },
-    persetujuanAtasanLangsung: {
-      olehPegawaiId: 'P006',
-      namaPegawai: 'Herna Dian Prihatiny Napan, S.T.',
-      jabatan: 'Kabag Umum dan Keuangan',
-      level: 'ATASAN_LANGSUNG',
-      keputusan: 'SETUJU',
-      catatan: 'Tugas-tugas keuangan selama cuti telah didelegasikan kepada Bp. Andi Adzan.',
-      tanggalAction: '2026-07-21 09:30'
-    },
-    keputusanKadilmilti: {
-      olehPegawaiId: 'P001',
-      namaPegawai: 'Sultan, S.H.',
-      jabatan: 'Kepala Pengadilan Militer Tinggi V Makassar',
-      level: 'KADILMILTI',
-      keputusan: 'SETUJU',
-      catatan: 'Disetujui. Tetap aktif memantau pesan darurat jika dibutuhkan.',
-      tanggalAction: '2026-07-21 15:45'
-    }
-  },
-  {
-    id: 'CUTI-2026-003',
-    nomorSurat: 'W1-Mil01/108/CT.01/VII/2026',
+    nomorSurat: '001/KPMT.W5-Mil/KP5.3/VIII/2026',
     pegawaiId: 'P009',
     namaPegawai: 'Rusjana, S.H.',
     nipNrp: '21020041120782',
@@ -530,55 +568,126 @@ export const INITIAL_PERMOHONAN: PermohonanCuti[] = [
     jabatan: 'Panitera Pengganti',
     unitBagian: 'Unsur Kepaniteraan',
     jenisCuti: 'CUTI_TAHUNAN',
-    alasanCuti: 'Mendampingi isteri melahirkan di luar kota.',
-    tanggalMulai: '2026-08-18',
-    tanggalSelesai: '2026-08-21',
-    jumlahHari: 4,
-    alamatSelamaCuti: 'Jl. Sudirman No. 88, Semarang',
+    alasanCuti: 'Menghadiri acara keluarga di Surabaya dan mendampingi orang tua.',
+    tanggalMulai: '2026-08-25',
+    tanggalSelesai: '2026-08-27',
+    jumlahHari: 3,
+    alamatSelamaCuti: 'Jl. Gubeng Kertajaya No. 45, Surabaya, Jawa Timur',
     noHpSelamaCuti: '081900998877',
     status: 'MENUNGGU_VERIFIKASI_HR',
-    tanggalPengajuan: '2026-07-28',
-    plhPegawaiId: 'P013',
-    plhNama: 'Mahpul Saepuloh, S.H.',
-    plhNipNrp: '21940135670972',
-    plhJabatan: 'Panmud Pidana',
-    plhPersetujuan: {
-      disetujui: true,
-      catatan: 'Bersedia menangani tugas persidangan selama ybs cuti.',
-      tanggalAction: '2026-07-28 08:30'
+    tanggalPengajuan: '2026-08-18'
+  },
+  {
+    id: 'CUTI-2026-002',
+    nomorSurat: '002/KPMT.W5-Mil/KP5.3/VIII/2026',
+    pegawaiId: 'P013',
+    namaPegawai: 'Mahpul Saepuloh, S.H.',
+    nipNrp: '21940135670972',
+    pangkatGolongan: 'Mayor Chk',
+    jabatan: 'Panmud Pidana',
+    unitBagian: 'Unsur Kepaniteraan',
+    jenisCuti: 'CUTI_TAHUNAN',
+    alasanCuti: 'Keperluan dinas luar daerah dan mendampingi pengobatan keluarga.',
+    tanggalMulai: '2026-08-26',
+    tanggalSelesai: '2026-08-29',
+    jumlahHari: 4,
+    alamatSelamaCuti: 'Jl. Malioboro No. 88, Yogyakarta',
+    noHpSelamaCuti: '081677889900',
+    status: 'MENUNGGU_ATASAN_LANGSUNG',
+    tanggalPengajuan: '2026-08-17',
+    verifikasiHr: {
+      olehPegawaiId: 'P003',
+      namaPegawai: 'Muhammad Arfah Afendi, S.H., M.H.',
+      jabatan: 'Kabag Perencanaan dan Kepegawaian',
+      level: 'HR',
+      keputusan: 'SETUJU',
+      catatan: 'Persyaratan administrasi lengkap dan kuota sisa cuti tahunan mencukupi.',
+      tanggalAction: '2026-08-17 14:30'
+    }
+  },
+  {
+    id: 'CUTI-2026-003',
+    nomorSurat: '003/KPMT.W5-Mil/KP5.3/VIII/2026',
+    pegawaiId: 'P015',
+    namaPegawai: 'Muhammad Imam S, S.H.',
+    nipNrp: '199205302019031006',
+    pangkatGolongan: 'Penata Muda Tingkat I (III/b)',
+    jabatan: 'Kasubbag Rencana Program dan Anggaran',
+    unitBagian: 'Subbagian Rencana Program dan Anggaran',
+    jenisCuti: 'CUTI_TAHUNAN',
+    alasanCuti: 'Keperluan keluarga dan mengurus kepindahan tempat tinggal.',
+    tanggalMulai: '2026-08-28',
+    tanggalSelesai: '2026-08-29',
+    jumlahHari: 2,
+    alamatSelamaCuti: 'Jl. AP Pettarani No. 12, Makassar',
+    noHpSelamaCuti: '081999001122',
+    status: 'MENUNGGU_KADILMILTI',
+    tanggalPengajuan: '2026-08-16',
+    verifikasiHr: {
+      olehPegawaiId: 'P005',
+      namaPegawai: 'Afni Syafaatun, S.A.P., M.A.P.',
+      jabatan: 'Kasubbag Kepegawaian dan Teknologi Informasi',
+      level: 'HR',
+      keputusan: 'SETUJU',
+      catatan: 'Pemeriksaan berkas dan sisa hak cuti valid.',
+      tanggalAction: '2026-08-16 10:15'
+    },
+    persetujuanAtasanLangsung: {
+      olehPegawaiId: 'P003',
+      namaPegawai: 'Muhammad Arfah Afendi, S.H., M.H.',
+      jabatan: 'Kabag Perencanaan dan Kepegawaian',
+      level: 'ATASAN_LANGSUNG',
+      keputusan: 'SETUJU',
+      catatan: 'Disetujui untuk diteruskan ke Kepala Pengadilan Militer Tinggi V Makassar.',
+      tanggalAction: '2026-08-16 11:45'
+    }
+  },
+  {
+    id: 'CUTI-2026-004',
+    nomorSurat: '004/KPMT.W5-Mil/KP5.3/VIII/2026',
+    pegawaiId: 'P004',
+    namaPegawai: 'M. Nirwan Said, S.H., M.H.',
+    nipNrp: '524418',
+    pangkatGolongan: 'Kolonel Kum',
+    jabatan: 'Panitera',
+    unitBagian: 'Unsur Kepaniteraan',
+    jenisCuti: 'CUTI_TAHUNAN',
+    alasanCuti: 'Menjalankan ibadah umroh / kegiatan keagamaan keluarga.',
+    tanggalMulai: '2026-08-10',
+    tanggalSelesai: '2026-08-12',
+    jumlahHari: 3,
+    alamatSelamaCuti: 'Makkah Almukarramah, Arab Saudi',
+    noHpSelamaCuti: '081266554433',
+    status: 'DISETUJUI',
+    tanggalPengajuan: '2026-08-08',
+    verifikasiHr: {
+      olehPegawaiId: 'P003',
+      namaPegawai: 'Muhammad Arfah Afendi, S.H., M.H.',
+      jabatan: 'Kabag Perencanaan dan Kepegawaian',
+      level: 'HR',
+      keputusan: 'SETUJU',
+      catatan: 'Telah diverifikasi sesuai ketentuan.',
+      tanggalAction: '2026-08-08 09:00'
+    },
+    persetujuanAtasanLangsung: {
+      olehPegawaiId: 'P002',
+      namaPegawai: 'Bambang, S.H.',
+      jabatan: 'Wakil Kepala Pengadilan Militer Tinggi V Makassar (Wakadilmilti)',
+      level: 'ATASAN_LANGSUNG',
+      keputusan: 'SETUJU',
+      catatan: 'Disetujui.',
+      tanggalAction: '2026-08-08 10:30'
+    },
+    keputusanKadilmilti: {
+      olehPegawaiId: 'P001',
+      namaPegawai: 'Sultan, S.H.',
+      jabatan: 'Kepala Pengadilan Militer Tinggi V Makassar (Kadilmilti)',
+      level: 'KADILMILTI',
+      keputusan: 'SETUJU',
+      catatan: 'Disetujui. Menerbitkan Surat Izin Cuti Resmi.',
+      tanggalAction: '2026-08-08 13:00'
     }
   }
 ];
 
-export const INITIAL_NOTIFIKASI: NotificationItem[] = [
-  {
-    id: 'N001',
-    pegawaiId: 'P007',
-    judul: 'Status Cuti Diperbarui oleh HR',
-    pesan: 'Permohonan Cuti Tahunan Anda (CUTI-2026-001) telah disetujui HR dan diteruskan ke Atasan Langsung.',
-    tipe: 'INFO',
-    tanggal: '2026-07-27 10:15',
-    dibaca: false,
-    linkId: 'CUTI-2026-001'
-  },
-  {
-    id: 'N002',
-    pegawaiId: 'P005', // HR
-    judul: 'Permohonan Cuti Baru',
-    pesan: 'Rahmat Hidayat, S.H. telah mengajukan Cuti Tahunan baru (CUTI-2026-003) membutuhkan verifikasi.',
-    tipe: 'WARNING',
-    tanggal: '2026-07-28 08:00',
-    dibaca: false,
-    linkId: 'CUTI-2026-003'
-  },
-  {
-    id: 'N003',
-    pegawaiId: 'P008',
-    judul: 'Surat Izin Cuti Terbit!',
-    pesan: 'Selamat! Permohonan Cuti Alasan Penting Anda (CUTI-2026-002) telah disetujui Kadilmilti. Anda dapat mencetak Surat Izin Cuti sekarang.',
-    tipe: 'SUCCESS',
-    tanggal: '2026-07-21 15:45',
-    dibaca: true,
-    linkId: 'CUTI-2026-002'
-  }
-];
+export const INITIAL_NOTIFIKASI: NotificationItem[] = [];
