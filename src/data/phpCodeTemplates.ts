@@ -6,15 +6,15 @@ export interface PhpFileItem {
 
 export const PHP_XAMPP_BUNDLE: PhpFileItem[] = [
   {
-    filename: 'db_cuti_dilmilti.sql',
+    filename: 'db_cuti_dilmilti5.sql',
     description: 'Skema Database MySQL untuk Impor ke phpMyAdmin XAMPP (Termasuk Dilmiltor & Kadilmiltor)',
     code: `-- ============================================================
 -- DATABASE SKEMA PERMOHONAN CUTI PENGADILAN MILITER TINGGI & TINGKAT PERTAMA
 -- Compatible with XAMPP (MySQL / MariaDB) & PHP 7.4 / 8.x
 -- ============================================================
 
-CREATE DATABASE IF NOT EXISTS \`db_cuti_dilmilti\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE \`db_cuti_dilmilti\`;
+CREATE DATABASE IF NOT EXISTS \`db_cuti_dilmilti5\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE \`db_cuti_dilmilti5\`;
 
 -- SET FK CHECKS OFF BIAR TIDAK ERROR #1451 SAAT DROP/CREATE RE-IMPORT
 SET FOREIGN_KEY_CHECKS = 0;
@@ -116,10 +116,10 @@ INSERT INTO \`pegawai\` (\`id\`, \`nip_nrp\`, \`username\`, \`nama\`, \`kategori
     description: 'Koneksi Database MySQL XAMPP',
     code: `<?php
 // config.php - Koneksi MySQL XAMPP
-define('DB_HOST', 'localhost');
+define('DB_HOST', '127.0.0.1');
 define('DB_USER', 'root');
 define('DB_PASS', '');
-define('DB_NAME', 'db_cuti_dilmilti');
+define('DB_NAME', 'db_cuti_dilmilti5');
 
 try {
     $pdo = new PDO("mysql:host=" . DB_HOST . ";dbname=" . DB_NAME . ";charset=utf8mb4", DB_USER, DB_PASS, [

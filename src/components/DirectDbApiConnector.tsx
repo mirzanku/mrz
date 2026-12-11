@@ -37,12 +37,12 @@ export const DirectDbApiConnector: React.FC = () => {
   } = useApp();
 
   const [dbConfig, setDbConfig] = useState({
-    host: dbSyncConfig.host || '192.168.100.167',
+    host: dbSyncConfig.host || '127.0.0.1',
     port: String(dbSyncConfig.port || '3306'),
     user: dbSyncConfig.user || 'root',
     password: dbSyncConfig.password || '',
-    database: dbSyncConfig.database || 'db_cuti_dilmilti',
-    apiUrl: dbSyncConfig.apiUrl || 'http://192.168.100.167/cuti-dilmilti/api.php'
+    database: dbSyncConfig.database || 'db_cuti_dilmilti5',
+    apiUrl: dbSyncConfig.apiUrl || 'https://cuti.dilmilti-makassar.go.id/api.php'
   });
 
   const [syncFeedback, setSyncFeedback] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);

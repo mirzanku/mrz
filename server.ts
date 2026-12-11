@@ -5,16 +5,34 @@ import { createServer as createViteServer } from 'vite';
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3002;
+
+  // Trust proxy for reverse proxy (nginx / Apache) headers (X-Forwarded-Host, X-Forwarded-Proto)
+  app.set('trust proxy', true);
 
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 
-  // CORS Middleware for external or local API calls
+  // CORS Middleware with whitelist for production domains & local development
+  const allowedOrigins = [
+    'https://cuti.dilmilti-makassar.go.id',
+    'https://dilmilti-makassar.go.id',
+    'http://localhost:3000',
+    'http://localhost:3002',
+    'http://127.0.0.1:3000',
+    'http://127.0.0.1:3002'
+  ];
+
   app.use((req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
+    const origin = req.headers.origin;
+    if (origin && (allowedOrigins.includes(origin) || origin.endsWith('.dilmilti-makassar.go.id'))) {
+      res.header('Access-Control-Allow-Origin', origin);
+    } else {
+      res.header('Access-Control-Allow-Origin', '*');
+    }
     res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Db-Host, X-Db-Port, X-Db-User, X-Db-Pass, X-Db-Name');
+    res.header('Access-Control-Allow-Credentials', 'true');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(200);
     }
@@ -32,11 +50,11 @@ async function startServer() {
 
   // Direct MySQL / phpMyAdmin Localhost Connection Tester Endpoint
   app.get('/api/mysql/status', async (req, res) => {
-    const host = (req.query.host as string) || process.env.MYSQL_HOST || 'localhost';
-    const port = Number(req.query.port) || Number(process.env.MYSQL_PORT) || 3306;
-    const user = (req.query.user as string) || process.env.MYSQL_USER || 'root';
-    const password = (req.query.password as string) || process.env.MYSQL_PASSWORD || '';
-    const database = (req.query.database as string) || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti';
+    const host = (req.query.host as string) || process.env.DB_HOST || process.env.MYSQL_HOST || '127.0.0.1';
+    const port = Number(req.query.port) || Number(process.env.DB_PORT) || Number(process.env.MYSQL_PORT) || 3306;
+    const user = (req.query.user as string) || process.env.DB_USER || process.env.MYSQL_USER || 'root';
+    const password = (req.query.password as string) || process.env.DB_PASSWORD || process.env.MYSQL_PASSWORD || '';
+    const database = (req.query.database as string) || process.env.DB_NAME || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti5';
 
     let connection;
     try {
@@ -88,11 +106,11 @@ async function startServer() {
   // Initialize all tables in MySQL
   app.post('/api/mysql/init-tables', async (req, res) => {
     const {
-      host = process.env.MYSQL_HOST || 'localhost',
-      port = 3306,
-      user = 'root',
-      password = '',
-      database = 'db_cuti_dilmilti'
+      host = req.body?.host || process.env.DB_HOST || process.env.MYSQL_HOST || '127.0.0.1',
+      port = Number(req.body?.port) || Number(process.env.DB_PORT) || Number(process.env.MYSQL_PORT) || 3306,
+      user = req.body?.user || process.env.DB_USER || process.env.MYSQL_USER || 'root',
+      password = req.body?.password || process.env.DB_PASSWORD || process.env.MYSQL_PASSWORD || '',
+      database = req.body?.database || process.env.DB_NAME || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti5'
     } = req.body || {};
 
     let rootConn;
@@ -218,11 +236,11 @@ async function startServer() {
   // Direct MySQL / phpMyAdmin Localhost Connection Tester Endpoint (Legacy POST)
   app.post('/api/mysql-connect', async (req, res) => {
     const {
-      host = process.env.MYSQL_HOST || 'localhost',
-      port = Number(process.env.MYSQL_PORT) || 3306,
-      user = process.env.MYSQL_USER || 'root',
-      password = process.env.MYSQL_PASSWORD || '',
-      database = process.env.MYSQL_DATABASE || 'db_cuti_dilmilti'
+      host = req.body?.host || process.env.DB_HOST || process.env.MYSQL_HOST || '127.0.0.1',
+      port = Number(req.body?.port) || Number(process.env.DB_PORT) || Number(process.env.MYSQL_PORT) || 3306,
+      user = req.body?.user || process.env.DB_USER || process.env.MYSQL_USER || 'root',
+      password = req.body?.password || process.env.DB_PASSWORD || process.env.MYSQL_PASSWORD || '',
+      database = req.body?.database || process.env.DB_NAME || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti5'
     } = req.body || {};
 
     let connection;
@@ -319,11 +337,11 @@ async function startServer() {
 
   // Pull All Data from MySQL
   app.get('/api/mysql/get-all', async (req, res) => {
-    const host = (req.query.host as string) || process.env.MYSQL_HOST || 'localhost';
-    const port = Number(req.query.port) || Number(process.env.MYSQL_PORT) || 3306;
-    const user = (req.query.user as string) || process.env.MYSQL_USER || 'root';
-    const password = (req.query.password as string) || process.env.MYSQL_PASSWORD || '';
-    const database = (req.query.database as string) || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti';
+    const host = (req.query.host as string) || process.env.DB_HOST || process.env.MYSQL_HOST || '127.0.0.1';
+    const port = Number(req.query.port) || Number(process.env.DB_PORT) || Number(process.env.MYSQL_PORT) || 3306;
+    const user = (req.query.user as string) || process.env.DB_USER || process.env.MYSQL_USER || 'root';
+    const password = (req.query.password as string) || process.env.DB_PASSWORD || process.env.MYSQL_PASSWORD || '';
+    const database = (req.query.database as string) || process.env.DB_NAME || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti5';
 
     let conn;
     try {
@@ -414,11 +432,11 @@ async function startServer() {
 
   // Sync All Data to MySQL
   app.post('/api/mysql/sync-all', async (req, res) => {
-    const host = process.env.MYSQL_HOST || 'localhost';
-    const port = Number(process.env.MYSQL_PORT) || 3306;
-    const user = process.env.MYSQL_USER || 'root';
-    const password = process.env.MYSQL_PASSWORD || '';
-    const database = process.env.MYSQL_DATABASE || 'db_cuti_dilmilti';
+    const host = process.env.DB_HOST || process.env.MYSQL_HOST || '127.0.0.1';
+    const port = Number(process.env.DB_PORT) || Number(process.env.MYSQL_PORT) || 3306;
+    const user = process.env.DB_USER || process.env.MYSQL_USER || 'root';
+    const password = process.env.DB_PASSWORD || process.env.MYSQL_PASSWORD || '';
+    const database = process.env.DB_NAME || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti5';
 
     const { pegawai = [], permohonan = [], plh = [], numbering, instansi } = req.body || {};
 
@@ -500,11 +518,11 @@ async function startServer() {
     let conn;
     try {
       conn = await mysql.createConnection({
-        host: process.env.MYSQL_HOST || 'localhost',
-        port: Number(process.env.MYSQL_PORT) || 3306,
-        user: process.env.MYSQL_USER || 'root',
-        password: process.env.MYSQL_PASSWORD || '',
-        database: process.env.MYSQL_DATABASE || 'db_cuti_dilmilti'
+        host: process.env.DB_HOST || process.env.MYSQL_HOST || '127.0.0.1',
+        port: Number(process.env.DB_PORT) || Number(process.env.MYSQL_PORT) || 3306,
+        user: process.env.DB_USER || process.env.MYSQL_USER || 'root',
+        password: process.env.DB_PASSWORD || process.env.MYSQL_PASSWORD || '',
+        database: process.env.DB_NAME || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti5'
       });
       const kuota = p.kuotaCuti || {};
       await conn.query(`
@@ -537,11 +555,11 @@ async function startServer() {
     let conn;
     try {
       conn = await mysql.createConnection({
-        host: process.env.MYSQL_HOST || 'localhost',
-        port: Number(process.env.MYSQL_PORT) || 3306,
-        user: process.env.MYSQL_USER || 'root',
-        password: process.env.MYSQL_PASSWORD || '',
-        database: process.env.MYSQL_DATABASE || 'db_cuti_dilmilti'
+        host: process.env.DB_HOST || process.env.MYSQL_HOST || '127.0.0.1',
+        port: Number(process.env.DB_PORT) || Number(process.env.MYSQL_PORT) || 3306,
+        user: process.env.DB_USER || process.env.MYSQL_USER || 'root',
+        password: process.env.DB_PASSWORD || process.env.MYSQL_PASSWORD || '',
+        database: process.env.DB_NAME || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti5'
       });
       await conn.query('DELETE FROM pegawai WHERE id = ?', [id]);
       await conn.end();
@@ -559,11 +577,11 @@ async function startServer() {
     let conn;
     try {
       conn = await mysql.createConnection({
-        host: process.env.MYSQL_HOST || 'localhost',
-        port: Number(process.env.MYSQL_PORT) || 3306,
-        user: process.env.MYSQL_USER || 'root',
-        password: process.env.MYSQL_PASSWORD || '',
-        database: process.env.MYSQL_DATABASE || 'db_cuti_dilmilti'
+        host: process.env.DB_HOST || process.env.MYSQL_HOST || '127.0.0.1',
+        port: Number(process.env.DB_PORT) || Number(process.env.MYSQL_PORT) || 3306,
+        user: process.env.DB_USER || process.env.MYSQL_USER || 'root',
+        password: process.env.DB_PASSWORD || process.env.MYSQL_PASSWORD || '',
+        database: process.env.DB_NAME || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti5'
       });
       await conn.query(`
         INSERT INTO permohonan_cuti

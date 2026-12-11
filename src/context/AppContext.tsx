@@ -1350,17 +1350,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.removeItem('dilmilti_current_user_id');
     localStorage.removeItem('dilmilti_logged_in');
 
-    // 2. Set default localhost API URL
+    // 2. Set default production/local API URL
     updateDbSyncConfig({
-      apiUrl: 'http://localhost/cuti-dilmilti/api.php',
-      host: 'localhost',
-      database: 'db_cuti_dilmilti',
+      apiUrl: 'https://cuti.dilmilti-makassar.go.id/api.php',
+      host: '127.0.0.1',
+      database: 'db_cuti_dilmilti5',
       autoSync: true
     });
 
     setIsDbSyncing(true);
     try {
-      const connStatus = await testDatabaseConnection('http://localhost/cuti-dilmilti/api.php');
+      const connStatus = await testDatabaseConnection('https://cuti.dilmilti-makassar.go.id/api.php');
       if (connStatus.isConnected) {
         const pullRes = await pullFromMySQLDatabase();
         return {

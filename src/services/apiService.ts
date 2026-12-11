@@ -16,12 +16,12 @@ export interface DbSyncConfig {
 }
 
 const DEFAULT_CONFIG: DbSyncConfig = {
-  apiUrl: 'http://localhost/cuti-dilmilti/api.php',
-  host: 'localhost',
+  apiUrl: 'https://cuti.dilmilti-makassar.go.id/api.php',
+  host: '127.0.0.1',
   port: '3306',
   user: 'root',
   password: '',
-  database: 'db_cuti_dilmilti',
+  database: 'db_cuti_dilmilti5',
   autoSync: true
 };
 

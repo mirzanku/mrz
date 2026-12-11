@@ -1,11 +1,45 @@
 <?php
-// E-Cuti DILMILTI - Bulletproof PHP REST API for XAMPP / Localhost MySQL
+// E-Cuti DILMILTI - Bulletproof PHP REST API for Production & XAMPP MySQL
 @ini_set('display_errors', '0');
 error_reporting(0);
 
-header("Access-Control-Allow-Origin: *");
+// Load .env without putenv() to avoid data overwriting on reload/restart
+$envFile = __DIR__ . '/../.env';
+if (file_exists($envFile)) {
+    $lines = file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    foreach ($lines as $line) {
+        if (strpos(trim($line), '#') === 0) continue;
+        if (strpos($line, '=') !== false) {
+            list($name, $value) = explode('=', $line, 2);
+            $name = trim($name);
+            $value = trim($value, "\"' \t\n\r\0\x0B");
+            if (!empty($name)) {
+                $_ENV[$name] = $value;
+                $_SERVER[$name] = $value;
+            }
+        }
+    }
+}
+
+// CORS Whitelist for production domains & local development
+$allowedOrigins = [
+    'https://cuti.dilmilti-makassar.go.id',
+    'https://dilmilti-makassar.go.id',
+    'http://localhost:3000',
+    'http://localhost:3002',
+    'http://127.0.0.1:3000',
+    'http://127.0.0.1:3002'
+];
+$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+if ($origin && (in_array($origin, $allowedOrigins) || preg_match('/\.dilmilti-makassar\.go\.id$/', $origin))) {
+    header("Access-Control-Allow-Origin: $origin");
+    header("Access-Control-Allow-Credentials: true");
+} else {
+    header("Access-Control-Allow-Origin: *");
+}
+
 header("Access-Control-Allow-Methods: GET, POST, OPTIONS, PUT, DELETE");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-Db-Host, X-Db-Port, X-Db-User, X-Db-Pass, X-Db-Name");
 header("Content-Type: application/json; charset=UTF-8");
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -17,11 +51,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 // Read input data first to allow parameters from JSON payload
 $inputData = json_decode(file_get_contents('php://input'), true);
 
-$host = $_SERVER['HTTP_X_DB_HOST'] ?? $_GET['db_host'] ?? ($_POST['db_host'] ?? ($inputData['db_host'] ?? "localhost"));
-$db   = $_SERVER['HTTP_X_DB_NAME'] ?? $_GET['db_name'] ?? ($_POST['db_name'] ?? ($inputData['db_name'] ?? "db_cuti_dilmilti"));
-$user = $_SERVER['HTTP_X_DB_USER'] ?? $_GET['db_user'] ?? ($_POST['db_user'] ?? ($inputData['db_user'] ?? "root"));
-$pass = $_SERVER['HTTP_X_DB_PASS'] ?? $_GET['db_pass'] ?? ($_POST['db_pass'] ?? ($inputData['db_pass'] ?? ""));
-$port = (int)($_SERVER['HTTP_X_DB_PORT'] ?? $_GET['db_port'] ?? ($_POST['db_port'] ?? ($inputData['db_port'] ?? 3306)));
+$host = $_SERVER['HTTP_X_DB_HOST'] ?? $_GET['db_host'] ?? ($_POST['db_host'] ?? ($inputData['db_host'] ?? ($_ENV['DB_HOST'] ?? ($_SERVER['DB_HOST'] ?? "127.0.0.1"))));
+$db   = $_SERVER['HTTP_X_DB_NAME'] ?? $_GET['db_name'] ?? ($_POST['db_name'] ?? ($inputData['db_name'] ?? ($_ENV['DB_NAME'] ?? ($_SERVER['DB_NAME'] ?? "db_cuti_dilmilti5"))));
+$user = $_SERVER['HTTP_X_DB_USER'] ?? $_GET['db_user'] ?? ($_POST['db_user'] ?? ($inputData['db_user'] ?? ($_ENV['DB_USER'] ?? ($_SERVER['DB_USER'] ?? "root"))));
+$pass = $_SERVER['HTTP_X_DB_PASS'] ?? $_GET['db_pass'] ?? ($_POST['db_pass'] ?? ($inputData['db_pass'] ?? ($_ENV['DB_PASSWORD'] ?? ($_SERVER['DB_PASSWORD'] ?? ""))));
+$port = (int)($_SERVER['HTTP_X_DB_PORT'] ?? $_GET['db_port'] ?? ($_POST['db_port'] ?? ($inputData['db_port'] ?? ($_ENV['DB_PORT'] ?? ($_SERVER['DB_PORT'] ?? 3306)))));
 
 try {
     $pdo = new PDO("mysql:host=$host;port=$port;charset=utf8mb4", $user, $pass, [
@@ -805,10 +839,16 @@ try {
             exit;
         }
 
-        // Create directory paths
-        $uploadDir = 'uploads/' . $type . '/';
-        if (!file_exists($uploadDir)) {
-            mkdir($uploadDir, 0777, true);
+        // Persistent Private Storage Directory configuration
+        $storageBase = $_ENV['CUTI_STORAGE_DIR'] ?? $_SERVER['CUTI_STORAGE_DIR'] ?? '/www/wwwroot/cuti_private_storage';
+        $targetDir = rtrim($storageBase, '/') . '/' . $type . '/';
+
+        if (!@mkdir($targetDir, 0777, true) && !is_dir($targetDir)) {
+            // Fallback to local webroot uploads if private storage directory is not accessible/writable
+            $targetDir = 'uploads/' . $type . '/';
+            if (!file_exists($targetDir)) {
+                mkdir($targetDir, 0777, true);
+            }
         }
 
         // Clean filename
@@ -820,23 +860,23 @@ try {
             $cleanFilename = $pathInfo['filename'] . '_' . time() . '.' . ($pathInfo['extension'] ?? $ext);
         }
 
-        $targetFile = $uploadDir . $cleanFilename;
+        $targetFile = $targetDir . $cleanFilename;
         if (file_put_contents($targetFile, $decodedData) === false) {
-            echo json_encode(["status" => "error", "success" => false, "message" => "Gagal menulis file ke disk server."]);
+            echo json_encode(["status" => "error", "success" => false, "message" => "Gagal menulis file ke disk server persisten."]);
             exit;
         }
 
-        // Generate full URLs
+        // Generate full URLs or path reference
         $protocol = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ? "https" : "http";
         $host = $_SERVER['HTTP_HOST'];
         $dir = dirname($_SERVER['SCRIPT_NAME']);
         $dir = rtrim($dir, '/\\');
-        $fileUrl = $protocol . "://" . $host . $dir . "/" . $targetFile;
+        $fileUrl = strpos($targetFile, '/') === 0 ? $targetFile : ($protocol . "://" . $host . $dir . "/" . $targetFile);
 
         echo json_encode([
             "status" => "success",
             "success" => true,
-            "message" => "Berkas berhasil diunggah.",
+            "message" => "Berkas berhasil disimpan di penyimpanan persisten.",
             "file_path" => $targetFile,
             "file_url" => $fileUrl
         ]);
