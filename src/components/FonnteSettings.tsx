@@ -91,7 +91,12 @@ export const FonnteSettings: React.FC = () => {
 
   // Test message form
   const [testPhone, setTestPhone] = useState(currentUser.noHp || '');
-  const [testFeedback, setTestFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [testFeedback, setTestFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+    httpStatus?: number;
+    rawResponse?: string;
+  } | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const loadConfig = useCallback(async () => {
@@ -168,7 +173,9 @@ export const FonnteSettings: React.FC = () => {
       const res = await sendFonnteTestMessage(currentUser.role, normalized);
       setTestFeedback({
         type: res.success ? 'success' : 'error',
-        text: res.message
+        text: res.message,
+        httpStatus: res.httpStatus,
+        rawResponse: res.rawResponse
       });
       if (res.log) {
         setLogs(prev => [res.log!, ...prev].slice(0, 50));
@@ -461,15 +468,34 @@ export const FonnteSettings: React.FC = () => {
         </div>
 
         {testFeedback && (
-          <div className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+          <div className={`p-3.5 rounded-xl border text-xs space-y-2 ${
             testFeedback.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
           }`}>
-            {testFeedback.type === 'success'
-              ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              : <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />}
-            <span>{testFeedback.text}</span>
+            <div className="flex items-start gap-2 font-semibold">
+              {testFeedback.type === 'success'
+                ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                : <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />}
+              <div className="min-w-0 flex-1">
+                <span>{testFeedback.text}</span>
+                {testFeedback.httpStatus !== undefined && (
+                  <span className="ml-2 inline-block px-1.5 py-0.5 rounded bg-white/80 border border-current/20 font-mono text-[10px]">
+                    HTTP {testFeedback.httpStatus}
+                  </span>
+                )}
+              </div>
+            </div>
+            {testFeedback.rawResponse && (
+              <div className="bg-slate-950 text-slate-100 rounded-lg p-2.5 border border-slate-800 space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Respons Asli API Fonnte
+                </div>
+                <pre className="text-[11px] font-mono whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
+                  {testFeedback.rawResponse}
+                </pre>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -517,9 +543,17 @@ export const FonnteSettings: React.FC = () => {
                       {new Date(log.timestamp).toLocaleString('id-ID')}
                       {log.nomorSurat ? ` • ${log.nomorSurat}` : ''}
                     </div>
-                    {log.errorMessage && (
-                      <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-100 p-2 rounded-lg">
-                        {log.errorMessage}
+                    {(log.errorMessage || log.rawResponse) && (
+                      <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-100 p-2 rounded-lg space-y-1">
+                        {log.errorMessage && <div>{log.errorMessage}</div>}
+                        {log.httpStatus !== undefined && (
+                          <div className="text-[10px] font-mono text-slate-500">HTTP {log.httpStatus}</div>
+                        )}
+                        {log.status === 'failed' && log.rawResponse && (
+                          <pre className="text-[10px] font-mono text-rose-800 whitespace-pre-wrap break-words bg-rose-50/70 p-1.5 rounded border border-rose-100">
+                            {log.rawResponse}
+                          </pre>
+                        )}
                       </div>
                     )}
                   </div>
@@ -560,8 +594,18 @@ export const FonnteSettings: React.FC = () => {
                             {badge.label}
                           </span>
                         </td>
-                        <td className="p-3 text-[11px] text-slate-600 max-w-xs break-words">
-                          {log.errorMessage || log.messagePreview || '-'}
+                        <td className="p-3 text-[11px] text-slate-600 max-w-xs break-words space-y-1">
+                          <div>{log.errorMessage || log.messagePreview || '-'}</div>
+                          {log.httpStatus !== undefined && (
+                            <span className="inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                              HTTP {log.httpStatus}
+                            </span>
+                          )}
+                          {log.status === 'failed' && log.rawResponse && (
+                            <pre className="text-[10px] font-mono text-rose-800 whitespace-pre-wrap break-words bg-rose-50/70 p-1.5 rounded border border-rose-100 max-h-24 overflow-y-auto">
+                              {log.rawResponse}
+                            </pre>
+                          )}
                         </td>
                       </tr>
                     );

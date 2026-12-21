@@ -130,6 +130,8 @@ export async function sendFonnteTestMessage(
 ): Promise<{
   success: boolean;
   message: string;
+  httpStatus?: number;
+  rawResponse?: string;
   log?: FonnteDispatchLog;
 }> {
   try {
@@ -149,6 +151,8 @@ export async function sendFonnteTestMessage(
     return {
       success: Boolean(data?.success),
       message: data?.message || `Respons server tidak dikenal (HTTP ${res.status}).`,
+      httpStatus: typeof data?.httpStatus === 'number' ? data.httpStatus : undefined,
+      rawResponse: typeof data?.rawResponse === 'string' ? data.rawResponse : undefined,
       log: data?.log as FonnteDispatchLog | undefined
     };
   } catch (err: any) {

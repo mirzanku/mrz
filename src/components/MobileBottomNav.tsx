@@ -17,7 +17,8 @@ import {
   UserPlus,
   KeyRound,
   LogOut,
-  Award
+  Award,
+  MessageSquare
 } from 'lucide-react';
 import { isPendingUserAction } from '../utils/approvalUtils';
 
@@ -133,6 +134,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ activeTab, set
       id: 'registrasi_akun',
       label: 'Registrasi Akun / Password',
       icon: UserPlus,
+      roles: ['ADMIN']
+    },
+    {
+      id: 'pengaturan_fonnte',
+      label: 'Pengaturan Notifikasi WA (Fonnte)',
+      icon: MessageSquare,
       roles: ['ADMIN']
     },
     {

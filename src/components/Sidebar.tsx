@@ -127,7 +127,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
     },
     {
       id: 'pengaturan_fonnte',
-      label: 'Notifikasi WA (Fonnte)',
+      label: 'Pengaturan Notifikasi WA (Fonnte)',
       icon: MessageSquare,
       roles: ['ADMIN']
     },

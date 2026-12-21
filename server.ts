@@ -1339,7 +1339,7 @@ async function startServer() {
       ensureStoreDir();
       if (!fs.existsSync(FONNTE_CONFIG_FILE)) {
         return {
-          enabled: false,
+          enabled: Boolean((process.env.FONNTE_API_TOKEN || '').trim()),
           apiToken: '',
           endpoint: process.env.FONNTE_ENDPOINT || 'https://api.fonnte.com/send',
           countryCode: process.env.FONNTE_COUNTRY_CODE || '62',
@@ -1456,10 +1456,13 @@ async function startServer() {
     message: string;
     countryCode: string;
     delay: string;
-  }): Promise<{ ok: boolean; status: number; errorMessage?: string }> => {
+  }): Promise<{ ok: boolean; status: number; errorMessage?: string; rawResponse?: string }> => {
     if (!isSafeWebhookUrl(params.endpoint)) {
       return { ok: false, status: 0, errorMessage: 'Endpoint Fonnte tidak valid atau harus menggunakan HTTPS.' };
     }
+    const scrubToken = (val: string) =>
+      params.token ? val.split(params.token).join('[REDACTED]') : val;
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
@@ -1490,12 +1493,16 @@ async function startServer() {
       } catch {
         json = null;
       }
+      const rawResponse = scrubToken(
+        json ? JSON.stringify(json, null, 2) : text
+      ).slice(0, 1200);
 
       if (!resp.ok) {
         return {
           ok: false,
           status: resp.status,
-          errorMessage: json?.reason || json?.message || `HTTP ${resp.status} dari gateway Fonnte.`
+          errorMessage: json?.reason || json?.message || `HTTP ${resp.status} dari gateway Fonnte.`,
+          rawResponse
         };
       }
 
@@ -1503,19 +1510,22 @@ async function startServer() {
         return {
           ok: false,
           status: resp.status,
-          errorMessage: json.reason || json.message || 'Gateway Fonnte menolak pesan.'
+          errorMessage: json.reason || json.message || 'Gateway Fonnte menolak pesan.',
+          rawResponse
         };
       }
 
-      return { ok: true, status: resp.status };
+      return { ok: true, status: resp.status, rawResponse };
     } catch (err: any) {
       clearTimeout(timer);
+      const errMsg = err?.name === 'AbortError'
+        ? 'Koneksi ke gateway Fonnte timeout (8 detik).'
+        : (err?.message || 'Gagal terhubung ke gateway Fonnte.');
       return {
         ok: false,
         status: 0,
-        errorMessage: err?.name === 'AbortError'
-          ? 'Koneksi ke gateway Fonnte timeout (8 detik).'
-          : (err?.message || 'Gagal terhubung ke gateway Fonnte.')
+        errorMessage: errMsg,
+        rawResponse: scrubToken(errMsg).slice(0, 500)
       };
     }
   };
@@ -1646,13 +1656,14 @@ async function startServer() {
     const logEntry = {
       id: 'WALOG-TEST-' + Date.now(),
       timestamp: new Date().toISOString(),
-      event: 'KEPUTUSAN_KADILMILTI',
+      event: 'TEST_ADMIN',
       recipientName: 'Uji Coba Admin',
       recipientRole: 'ADMIN',
       targetPhoneMasked: maskPhoneForLog(normalizedTarget),
       status: result.ok ? 'sent' : 'failed',
       idempotencyKey: 'TEST:' + Date.now(),
       httpStatus: result.status || undefined,
+      rawResponse: result.rawResponse,
       errorMessage: result.errorMessage,
       messagePreview: testMessage.slice(0, 120)
     };
@@ -1662,6 +1673,8 @@ async function startServer() {
       return res.status(200).json({
         success: false,
         message: `Gagal mengirim pesan uji ke gateway Fonnte: ${result.errorMessage || 'Kesalahan tidak diketahui.'}`,
+        httpStatus: result.status || undefined,
+        rawResponse: result.rawResponse,
         log: logEntry
       });
     }
@@ -1669,6 +1682,8 @@ async function startServer() {
     return res.json({
       success: true,
       message: `Pesan uji berhasil dikirim ke ${maskPhoneForLog(normalizedTarget)} melalui Fonnte!`,
+      httpStatus: result.status || undefined,
+      rawResponse: result.rawResponse,
       log: logEntry
     });
   });
@@ -1817,6 +1832,7 @@ async function startServer() {
           status: sendRes.ok ? 'sent' : 'failed',
           idempotencyKey: itemKey || undefined,
           httpStatus: sendRes.status || undefined,
+          rawResponse: !sendRes.ok ? sendRes.rawResponse : undefined,
           errorMessage: sendRes.errorMessage,
           messagePreview: renderedMessage.slice(0, 120)
         });

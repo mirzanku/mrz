@@ -298,7 +298,7 @@ export interface FonnteConfigUpdatePayload {
 export interface FonnteDispatchLog {
   id: string;
   timestamp: string;
-  event: FonnteEventKey;
+  event: FonnteEventKey | 'TEST_ADMIN';
   permohonanId?: string;
   nomorSurat?: string;
   recipientId?: string;
@@ -309,6 +309,7 @@ export interface FonnteDispatchLog {
   idempotencyKey?: string;
   errorMessage?: string;
   httpStatus?: number;
+  rawResponse?: string;
   messagePreview?: string;
 }
 

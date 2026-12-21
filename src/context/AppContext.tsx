@@ -2317,6 +2317,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
 
       addLog(`Keputusan Usulan ${req.jenis}`, `${currentUser.nama} ${disetujui ? `mengesahkan ${finalStatus}` : 'menolak usulan'} pada ${permohonanId}`);
+
+      const pemohonForCancelWf = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+      triggerFonnteDispatch({
+        event: 'PEMBATALAN_PENCABUTAN',
+        permohonan: updatedRecord,
+        recipients: [
+          {
+            id: permohonan.pegawaiId,
+            nama: permohonan.namaPegawai,
+            role: pemohonForCancelWf?.role,
+            noHp: pemohonForCancelWf?.noHp || permohonan.noHpSelamaCuti
+          }
+        ],
+        idempotencyKey: `${permohonanId}:USULAN_${req.jenis}:${disetujui ? 'DISETUJUI' : 'DITOLAK'}`,
+        statusLabel: `${req.jenis} ${disetujui ? `DISAHKAN (${finalStatus.replace(/_/g, ' ')})` : 'DITOLAK'}`,
+        pejabatNama: isPlhAct ? `Plh. Kadilmilti (${currentUser.nama})` : currentUser.nama,
+        catatan: cleanReason
+      });
       return {
         success: true,
         message: disetujui
@@ -2411,6 +2429,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       { event: 'PEMBATALAN_CUTI', targetTab: 'dashboard' }
     );
 
+    if (mode === 'BATALKAN') {
+      const pemohonForHrCancel = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+      triggerFonnteDispatch({
+        event: 'PEMBATALAN_PENCABUTAN',
+        permohonan: updatedRecord,
+        recipients: [
+          {
+            id: permohonan.pegawaiId,
+            nama: permohonan.namaPegawai,
+            role: pemohonForHrCancel?.role,
+            noHp: pemohonForHrCancel?.noHp || permohonan.noHpSelamaCuti
+          }
+        ],
+        idempotencyKey: `${permohonanId}:HR_BATALKAN:${Date.now()}`,
+        statusLabel: 'DIBATALKAN ADMINISTRATIF OLEH HR',
+        pejabatNama: currentUser.nama,
+        catatan: cleanReason
+      });
+    }
+
     return {
       success: true,
       message: mode === 'BATALKAN'
@@ -2495,6 +2533,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       permohonanId,
       { event: 'PEMBATALAN_CUTI', targetTab: 'dashboard' }
     );
+
+    const pemohonForAtasanRec = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    triggerFonnteDispatch({
+      event: 'PERTIMBANGAN_ATASAN',
+      permohonan: updatedRecord,
+      recipients: [
+        kadilmilti,
+        {
+          id: permohonan.pegawaiId,
+          nama: permohonan.namaPegawai,
+          role: pemohonForAtasanRec?.role,
+          noHp: pemohonForAtasanRec?.noHp || permohonan.noHpSelamaCuti
+        }
+      ],
+      idempotencyKey: `${permohonanId}:ATASAN_REKOMENDASI_BATAL`,
+      statusLabel: 'REKOMENDASI PEMBATALAN ATASAN (KE KADILMILTI)',
+      pejabatNama: isPlhAct ? `Plh. Atasan Langsung (${currentUser.nama})` : currentUser.nama,
+      catatan: cleanReason
+    });
 
     return { success: true, message: 'Rekomendasi pembatalan berhasil dicatat dan diteruskan ke Kadilmilti.' };
   };
