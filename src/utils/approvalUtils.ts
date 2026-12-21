@@ -1,4 +1,4 @@
-import { MetadataPenangguhan, Pegawai, PermohonanCuti } from '../types';
+import { MetadataPenangguhan, Pegawai, PermohonanCuti, PlhDelegation } from '../types';
 
 export interface PlhAuthorityFlags {
   isCurrentUserPlhKadilmilti?: boolean;
@@ -377,3 +377,73 @@ export function getRecursiveSubordinateIds(
 ): string[] {
   return getSubordinateHierarchy(supervisorId, pegawaiList).ids;
 }
+
+/**
+ * Otorisasi berbasis kepemilikan + peran + hierarki + delegasi Plh untuk
+ * lihat, pratinjau, dan cetak dokumen cuti (anti-IDOR).
+ *
+ * Mengizinkan:
+ * (a) Pemohon / pemilik berkas itu sendiri (termasuk role ATASAN_LANGSUNG),
+ * (b) Administrator sistem (ADMIN),
+ * (c) HR / Verifikator yang berwenang,
+ * (d) Pejabat pimpinan (KADILMILTI / KADILMIL / KADILMILTOR),
+ * (e) Plh tugas pemohon (plhPegawaiId) atau Plh delegasi aktif yang membawahi pemohon,
+ * (f) Atasan langsung maupun atasan tingkat di atasnya (rekursif).
+ */
+export function canUserViewOrPrintPermohonan(
+  request: PermohonanCuti | null | undefined,
+  currentUser: Pegawai | null | undefined,
+  pegawaiList: Pegawai[],
+  plhFlags: PlhAuthorityFlags = {},
+  plhDelegations: PlhDelegation[] = []
+): boolean {
+  if (!request || !currentUser) return false;
+
+  // (a) Pemilik / pemohon berkas itu sendiri (semua role termasuk ATASAN_LANGSUNG)
+  if (request.pegawaiId === currentUser.id) return true;
+
+  // (b) Admin sistem, (c) HR / verifikator, (d) Kadilmilti / Pimpinan
+  if (
+    currentUser.role === 'ADMIN' ||
+    isHrRole(currentUser.role) ||
+    isKadilmiltiRole(currentUser.role)
+  ) {
+    return true;
+  }
+
+  // (e) Plh tugas harian yang ditunjuk langsung pada permohonan
+  if (request.plhPegawaiId && request.plhPegawaiId === currentUser.id) return true;
+
+  // (e) Plh delegasi pimpinan aktif (Plh Kadilmilti / Plh Wakadilmilti)
+  if (plhFlags.isCurrentUserPlhKadilmilti || plhFlags.isCurrentUserPlhWakadilmilti) {
+    return true;
+  }
+
+  // (f) Atasan langsung maupun hierarki di atasnya secara rekursif
+  const hierarchy = getSubordinateHierarchy(currentUser.id, pegawaiList);
+  if (hierarchy.ids.includes(request.pegawaiId)) return true;
+
+  // (e) Plh aktif atas atasan langsung pemohon
+  const activeSupervisorDelegations = (plhDelegations || []).filter(
+    d => d.aktif && d.plhPegawaiId === currentUser.id
+  );
+  for (const d of activeSupervisorDelegations) {
+    if (d.jabatanTarget === 'KADILMILTI' || d.jabatanTarget === 'WAKADILMILTI') {
+      return true;
+    }
+    const defHierarchy = getSubordinateHierarchy(d.pejabatDefinitifId, pegawaiList);
+    if (defHierarchy.ids.includes(request.pegawaiId)) return true;
+  }
+
+  // Fallback jika sudah tercatat pernah memproses berkas ini
+  if (
+    request.verifikasiHr?.olehPegawaiId === currentUser.id ||
+    request.persetujuanAtasanLangsung?.olehPegawaiId === currentUser.id ||
+    request.keputusanKadilmilti?.olehPegawaiId === currentUser.id
+  ) {
+    return true;
+  }
+
+  return false;
+}
+

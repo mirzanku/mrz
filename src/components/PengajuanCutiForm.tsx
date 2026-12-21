@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { JenisAksiPembatalan, JenisCuti, PermohonanCuti } from '../types';
 import { generateNomorSurat } from '../utils/numbering';
 import { formatDDMMYYYY, formatIndonesianDate } from '../utils/dateUtils';
+import { isValidWhatsAppNumber, normalizeWhatsAppNumber } from '../utils/phoneUtils';
 import {
   isPendingStatus,
   isAwaitingKadilmilti,
@@ -43,7 +44,7 @@ interface FormProps {
 }
 
 export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelectedPermohonanId }) => {
-  const { currentUser, pegawaiList, permohonanList, submitPermohonan, cancelPermohonan, requestCancellationOrSuspension, numberingConfig } = useApp();
+  const { currentUser, pegawaiList, permohonanList, submitPermohonan, updatePegawai, cancelPermohonan, requestCancellationOrSuspension, numberingConfig } = useApp();
 
   const nextNumberPreview = generateNomorSurat(numberingConfig, numberingConfig.counterTerakhir + 1);
 
@@ -62,7 +63,14 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
   const [tanggalSelesai, setTanggalSelesai] = useState('');
   const [alamatSelamaCuti, setAlamatSelamaCuti] = useState('');
   const [noHpSelamaCuti, setNoHpSelamaCuti] = useState(currentUser.noHp || '');
+  const [saveAsPrimaryPhone, setSaveAsPrimaryPhone] = useState(false);
   const [plhPegawaiId, setPlhPegawaiId] = useState<string>('');
+
+  // Auto-fill WhatsApp phone number from current user master profile
+  useEffect(() => {
+    setNoHpSelamaCuti(currentUser.noHp || '');
+    setSaveAsPrimaryPhone(false);
+  }, [currentUser.id, currentUser.noHp]);
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -146,6 +154,13 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
       return;
     }
 
+    const rawPhone = noHpSelamaCuti.trim();
+    if (!rawPhone || !isValidWhatsAppNumber(rawPhone)) {
+      setSubmitError('Nomor HP / WhatsApp aktif selama cuti tidak valid. Gunakan format Indonesia (contoh: 081234567890 atau 6281234567890).');
+      return;
+    }
+    const normalizedPhone = normalizeWhatsAppNumber(rawPhone);
+
     const selectedPlh = pegawaiList.find(p => p.id === plhPegawaiId);
 
     setIsSubmitting(true);
@@ -163,7 +178,7 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
         tanggalSelesai,
         jumlahHari,
         alamatSelamaCuti: alamatSelamaCuti.trim(),
-        noHpSelamaCuti: noHpSelamaCuti.trim(),
+        noHpSelamaCuti: normalizedPhone,
         lokasiCuti,
         kategoriCutiSakit: jenisCuti === 'CUTI_SAKIT' ? kategoriCutiSakit : undefined,
         suratDokterNomor: jenisCuti === 'CUTI_SAKIT' ? suratDokterNomor : undefined,
@@ -178,6 +193,11 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
       if (!result.success) {
         setSubmitError(result.message || 'Gagal menyimpan permohonan ke server. Silakan periksa koneksi internet dan coba lagi.');
         return;
+      }
+
+      // Only overwrite master pegawai.noHp if user explicitly checked the checkbox
+      if (saveAsPrimaryPhone && normalizedPhone !== normalizeWhatsAppNumber(currentUser.noHp || '')) {
+        updatePegawai(currentUser.id, { noHp: normalizedPhone });
       }
 
       setSavedBackendInfo(
@@ -709,13 +729,35 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">No. HP / WhatsApp Aktif *</label>
                 <input
-                  type="text"
+                  type="tel"
                   required
                   placeholder="081234567890"
                   value={noHpSelamaCuti}
                   onChange={e => setNoHpSelamaCuti(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                 />
+                <div className="mt-1.5 flex flex-col gap-1">
+                  {noHpSelamaCuti ? (
+                    <span className={`text-[10px] font-mono ${isValidWhatsAppNumber(noHpSelamaCuti) ? 'text-emerald-700' : 'text-rose-600'}`}>
+                      {isValidWhatsAppNumber(noHpSelamaCuti)
+                        ? `✓ Tervalidasi (WA): ${normalizeWhatsAppNumber(noHpSelamaCuti)}`
+                        : 'Gunakan nomor Indonesia yang valid (08... atau 628...)'}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-amber-700">
+                      Isi nomor HP / WhatsApp aktif selama cuti.
+                    </span>
+                  )}
+                  <label className="inline-flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={saveAsPrimaryPhone}
+                      onChange={e => setSaveAsPrimaryPhone(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-[#023e8a]"
+                    />
+                    <span>Simpan juga sebagai No. HP utama saya</span>
+                  </label>
+                </div>
               </div>
             </div>
           </div>

@@ -49,6 +49,8 @@ import {
   savePermohonanToServer,
   updatePermohonanOnServer,
   fetchPermohonanFromServer,
+  savePegawaiToServer,
+  fetchPegawaiFromServer,
   SavePermohonanResult,
   syncPermohonanStatusToMySQL,
   syncPlhDelegationToMySQL,
@@ -60,6 +62,8 @@ import {
   saveNotificationConfig,
   dispatchTieredNotification
 } from '../services/notificationService';
+import { triggerFonnteDispatch } from '../services/fonnteService';
+import { normalizeWhatsAppNumber } from '../utils/phoneUtils';
 
 interface AppContextType {
   currentUser: Pegawai;
@@ -129,6 +133,9 @@ interface AppContextType {
   markAllNotificationsAsRead: () => void;
   deleteNotification: (id: string) => void;
   testNotificationChannel: () => Promise<{ success: boolean; message: string }>;
+
+  // Activity Log helper
+  addLog: (aksi: string, detail: string) => void;
 
   // Reset Data
   resetToDefaultData: () => void;
@@ -720,6 +727,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setDbStatus(status);
         }
 
+        // Sync updated pegawai WhatsApp numbers from server store (HP <-> PC)
+        const serverPegawaiRes = await fetchPegawaiFromServer();
+        if (serverPegawaiRes.success && serverPegawaiRes.pegawai.length > 0 && isMounted) {
+          setPegawaiList(prev => {
+            const serverMap = new Map(serverPegawaiRes.pegawai.map(sp => [sp.id, sp]));
+            const merged = prev.map(p => {
+              const sp = serverMap.get(p.id);
+              if (!sp) return p;
+              return {
+                ...p,
+                ...sp,
+                noHp: sp.noHp !== undefined ? sp.noHp : p.noHp
+              };
+            });
+            for (const sp of serverPegawaiRes.pegawai) {
+              if (!merged.some(m => m.id === sp.id)) merged.push(sp);
+            }
+            const processed = ensureDefaultCredentials(merged);
+            try {
+              const savedUserId = localStorage.getItem('dilmilti_current_user_id');
+              if (savedUserId) {
+                const found = processed.find(u => u.id === savedUserId);
+                if (found) setCurrentUser(found);
+              }
+            } catch {
+              // ignore
+            }
+            return processed;
+          });
+        }
+
         // Always pull latest permohonan from persistent server storage first (HP -> Server -> PC)
         const serverSync = await fetchPermohonanFromServer();
         if (serverSync.success && serverSync.permohonan.length > 0 && isMounted) {
@@ -1165,9 +1203,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // CRUD Pegawai
   const addPegawai = (data: Omit<Pegawai, 'id'>) => {
     const newId = 'P' + String(pegawaiList.length + 10).padStart(3, '0');
-    const newPegawai: Pegawai = { ...data, id: newId };
+    const normalizedNoHp = data.noHp ? normalizeWhatsAppNumber(data.noHp) : '';
+    const newPegawai: Pegawai = { ...data, id: newId, noHp: normalizedNoHp };
     setPegawaiList(prev => [...prev, newPegawai]);
     addLog('Tambah Personel', `Menambahkan pegawai baru: ${newPegawai.nama} (${newPegawai.nipNrp})`);
+
+    // Persist to Node.js server store (guarantees updated noHp across HP/PC & backend Fonnte)
+    savePegawaiToServer(newPegawai).catch(() => {});
 
     // Auto-sync with MySQL phpMyAdmin if active
     if (dbSyncConfig.autoSync) {
@@ -1176,18 +1218,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updatePegawai = (id: string, data: Partial<Pegawai>) => {
+    const normalizedPatch: Partial<Pegawai> = {
+      ...data,
+      ...(data.noHp !== undefined ? { noHp: data.noHp ? normalizeWhatsAppNumber(data.noHp) : '' } : {})
+    };
     let updatedPeg: Pegawai | undefined;
     setPegawaiList(prev => prev.map(p => {
       if (p.id === id) {
-        updatedPeg = { ...p, ...data };
+        updatedPeg = { ...p, ...normalizedPatch };
         return updatedPeg;
       }
       return p;
     }));
     if (currentUser.id === id) {
-      setCurrentUser(prev => ({ ...prev, ...data }));
+      setCurrentUser(prev => ({ ...prev, ...normalizedPatch }));
     }
     addLog('Edit Personel', `Memperbarui data pegawai ID: ${id}`);
+
+    // Persist to Node.js server store so WhatsApp number updates sync across devices & Fonnte
+    if (updatedPeg) {
+      savePegawaiToServer(updatedPeg).catch(() => {});
+    }
 
     if (dbSyncConfig.autoSync && updatedPeg) {
       syncSinglePegawaiToMySQL(updatedPeg).catch(() => {});
@@ -1339,6 +1390,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // Notify Designated Plh (Pelaksana Harian) if assigned
+    const plhUser = data.plhPegawaiId ? pegawaiList.find(p => p.id === data.plhPegawaiId) : undefined;
     if (data.plhPegawaiId) {
       sendNotification(
         data.plhPegawaiId,
@@ -1348,6 +1400,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         persistedRecord.id,
         { event: 'KONFIRMASI_PLH', targetTab: 'persetujuan' }
       );
+    }
+
+    // Async non-blocking Fonnte WhatsApp notifications (never blocks submission)
+    const applicantForWa = pegawaiList.find(p => p.id === data.pegawaiId);
+    triggerFonnteDispatch({
+      event: 'PENGAJUAN_BARU',
+      permohonan: persistedRecord,
+      recipients: [
+        ...hrUsers,
+        {
+          id: data.pegawaiId,
+          nama: data.namaPegawai,
+          role: applicantForWa?.role,
+          noHp: data.noHpSelamaCuti || applicantForWa?.noHp
+        }
+      ],
+      idempotencyKey: `${persistedRecord.id}:PENGAJUAN_BARU`,
+      statusLabel: 'MENUNGGU VERIFIKASI HR',
+      pejabatNama: data.namaPegawai,
+      catatan: data.alasanCuti
+    });
+
+    if (plhUser) {
+      triggerFonnteDispatch({
+        event: 'KONFIRMASI_PLH',
+        permohonan: persistedRecord,
+        recipients: [plhUser],
+        idempotencyKey: `${persistedRecord.id}:KONFIRMASI_PLH_ASSIGN`,
+        statusLabel: 'PENUNJUKAN PLH (MENUNGGU KONFIRMASI)',
+        pejabatNama: data.namaPegawai,
+        catatan: `Anda ditunjuk sebagai Plh selama ${data.tanggalMulai} s/d ${data.tanggalSelesai}.`
+      });
     }
 
     return {
@@ -1394,6 +1478,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       permohonanId,
       { event: 'KONFIRMASI_PLH', targetTab: 'dashboard' }
     );
+
+    const applicantForPlhWa = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    triggerFonnteDispatch({
+      event: 'KONFIRMASI_PLH',
+      permohonan: updatedRecord,
+      recipients: [
+        {
+          id: permohonan.pegawaiId,
+          nama: permohonan.namaPegawai,
+          role: applicantForPlhWa?.role,
+          noHp: applicantForPlhWa?.noHp || permohonan.noHpSelamaCuti
+        }
+      ],
+      idempotencyKey: `${permohonanId}:KONFIRMASI_PLH_RESP:${disetujui ? 'YES' : 'NO'}`,
+      statusLabel: disetujui ? 'PLH BERSEDIA' : 'PLH MENOLAK',
+      pejabatNama: currentUser.nama,
+      catatan: finalCatatan
+    });
   };
 
   // Process 1: Verifikasi Petugas HR / Kepegawaian
@@ -1489,8 +1591,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // Notifications for next approver
+    let nextApproverForWa: Pegawai | undefined;
     if (nextStatus === 'MENUNGGU_KADILMILTI') {
       const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI') || pegawaiList.find(p => p.id === 'P001');
+      nextApproverForWa = kadilmilti;
       if (kadilmilti) {
         sendNotification(
           kadilmilti.id,
@@ -1504,6 +1608,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else if (nextStatus === 'MENUNGGU_ATASAN_LANGSUNG') {
       const atasanLangsungId = pemohon?.atasanLangsungId;
       const targetId = atasanLangsungId || pegawaiList.find(p => p.role === 'KADILMILTI')?.id;
+      nextApproverForWa = targetId ? pegawaiList.find(p => p.id === targetId) : undefined;
       if (targetId) {
         sendNotification(
           targetId,
@@ -1515,6 +1620,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       }
     }
+
+    triggerFonnteDispatch({
+      event: 'VERIFIKASI_HR',
+      permohonan: updatedRecord,
+      recipients: [
+        {
+          id: permohonan.pegawaiId,
+          nama: permohonan.namaPegawai,
+          role: pemohon?.role,
+          noHp: pemohon?.noHp || permohonan.noHpSelamaCuti
+        },
+        nextApproverForWa
+      ],
+      idempotencyKey: `${permohonanId}:VERIFIKASI_HR:${keputusan}:${nextStatus}`,
+      statusLabel: nextStatus.replace(/_/g, ' '),
+      pejabatNama: currentUser.nama,
+      catatan
+    });
   };
 
   // Process 2: Pertimbangan Atasan Langsung
@@ -1598,8 +1721,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // Notify Kadilmilti (Atasan Paling Tinggi) if forwarded to Stage 3
+    let kadilmiltiForWa: Pegawai | undefined;
     if (nextStatus === 'MENUNGGU_KADILMILTI') {
       const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI');
+      kadilmiltiForWa = kadilmilti && kadilmilti.id !== currentUser.id ? kadilmilti : undefined;
       if (kadilmilti && kadilmilti.id !== currentUser.id) {
         sendNotification(
           kadilmilti.id,
@@ -1615,6 +1740,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       }
     }
+
+    const pemohonForAtasanWa = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    triggerFonnteDispatch({
+      event: 'PERTIMBANGAN_ATASAN',
+      permohonan: updatedRecord,
+      recipients: [
+        {
+          id: permohonan.pegawaiId,
+          nama: permohonan.namaPegawai,
+          role: pemohonForAtasanWa?.role,
+          noHp: pemohonForAtasanWa?.noHp || permohonan.noHpSelamaCuti
+        },
+        kadilmiltiForWa
+      ],
+      idempotencyKey: `${permohonanId}:PERTIMBANGAN_ATASAN:${keputusan}:${nextStatus}`,
+      statusLabel: keputusan === 'TANGGUHKAN' ? 'USULAN TANGGUHKAN (MENUNGGU KADILMILTI)' : nextStatus.replace(/_/g, ' '),
+      pejabatNama: currentUser.nama,
+      catatan
+    });
   };
 
   // Process 3: Keputusan Kadilmilti (Atasan Paling Tinggi)
@@ -1724,6 +1868,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       permohonanId,
       { event: 'KEPUTUSAN_PEMOHON', targetTab: nextStatus.includes('DISETUJUI') || nextStatus === 'DITANGGUHKAN' ? 'rekap' : 'dashboard' }
     );
+
+    const pemohonForKadilWa = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    triggerFonnteDispatch({
+      event: 'KEPUTUSAN_KADILMILTI',
+      permohonan: updatedRecord,
+      recipients: [
+        {
+          id: permohonan.pegawaiId,
+          nama: permohonan.namaPegawai,
+          role: pemohonForKadilWa?.role,
+          noHp: pemohonForKadilWa?.noHp || permohonan.noHpSelamaCuti
+        }
+      ],
+      idempotencyKey: `${permohonanId}:KEPUTUSAN_KADILMILTI:${nextStatus}`,
+      statusLabel: nextStatus.replace(/_/g, ' '),
+      pejabatNama: isPlhAct ? `Plh. Kadilmilti (${currentUser.nama})` : currentUser.nama,
+      catatan
+    });
   };
 
   // Pembatalan Permohonan Cuti oleh Pemohon (HANYA sebelum keputusan final!)
@@ -1802,6 +1964,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         permohonanId,
         { event: 'PEMBATALAN_CUTI', targetTab: 'persetujuan' }
       );
+    });
+
+    const pemohonCancelWa = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    triggerFonnteDispatch({
+      event: 'PEMBATALAN_PENCABUTAN',
+      permohonan: updatedRecord,
+      recipients: [
+        {
+          id: permohonan.pegawaiId,
+          nama: permohonan.namaPegawai,
+          role: pemohonCancelWa?.role,
+          noHp: pemohonCancelWa?.noHp || permohonan.noHpSelamaCuti
+        },
+        ...hrUsers
+      ],
+      idempotencyKey: `${permohonanId}:DIBATALKAN_PEMOHON`,
+      statusLabel: 'DIBATALKAN PEMOHON',
+      pejabatNama: currentUser.nama,
+      catatan: cleanReason
     });
 
     return { success: true, message: 'Permohonan cuti berhasil dibatalkan dan hak cuti tetap utuh.' };
@@ -2382,6 +2563,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
     });
 
+    const pemohonRevokeWa = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    triggerFonnteDispatch({
+      event: 'PEMBATALAN_PENCABUTAN',
+      permohonan: updatedRecord,
+      recipients: [
+        {
+          id: permohonan.pegawaiId,
+          nama: permohonan.namaPegawai,
+          role: pemohonRevokeWa?.role,
+          noHp: pemohonRevokeWa?.noHp || permohonan.noHpSelamaCuti
+        },
+        ...hrUsers
+      ],
+      idempotencyKey: `${permohonanId}:PENCABUTAN_RESMI:${hasil}`,
+      statusLabel: `PENCABUTAN RESMI (${hasil})`,
+      pejabatNama: currentUser.nama,
+      catatan: cleanReason
+    });
+
     return {
       success: true,
       message: `Permohonan resmi ditetapkan ${hasil}. ${dampakKuota}.`
@@ -2577,6 +2777,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markAllNotificationsAsRead,
       deleteNotification,
       testNotificationChannel,
+      addLog,
       resetToDefaultData,
       clearCacheAndUseLocalhost
     }}>

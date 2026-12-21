@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { isValidWhatsAppNumber, normalizeWhatsAppNumber } from '../utils/phoneUtils';
 import { 
   KeyRound, 
   Lock, 
@@ -10,11 +11,36 @@ import {
   ShieldCheck, 
   User, 
   Sparkles,
-  Info
+  Info,
+  MessageSquare,
+  Save
 } from 'lucide-react';
 
 export const UbahPassword: React.FC = () => {
   const { currentUser, updatePegawai, addLog } = useApp();
+
+  const [phoneInput, setPhoneInput] = useState(currentUser.noHp || '');
+  const [phoneError, setPhoneError] = useState('');
+  const [phoneSuccess, setPhoneSuccess] = useState('');
+
+  useEffect(() => {
+    setPhoneInput(currentUser.noHp || '');
+  }, [currentUser.id, currentUser.noHp]);
+
+  const handleSavePhone = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPhoneError('');
+    setPhoneSuccess('');
+    const raw = phoneInput.trim();
+    if (!raw || !isValidWhatsAppNumber(raw)) {
+      setPhoneError('Nomor HP / WhatsApp tidak valid. Gunakan format Indonesia (contoh: 081234567890 atau 6281234567890).');
+      return;
+    }
+    const normalized = normalizeWhatsAppNumber(raw);
+    updatePegawai(currentUser.id, { noHp: normalized });
+    setPhoneInput(normalized);
+    setPhoneSuccess(`Nomor WhatsApp utama berhasil disimpan: ${normalized}`);
+  };
 
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -262,7 +288,50 @@ export const UbahPassword: React.FC = () => {
                   {currentUser.role}
                 </span>
               </div>
+              <div className="flex justify-between py-1 border-t border-slate-50 pt-2">
+                <span className="text-slate-500">No. HP / WA:</span>
+                <span className="font-mono font-bold text-emerald-700 text-right">
+                  {currentUser.noHp ? normalizeWhatsAppNumber(currentUser.noHp) : 'Belum diatur'}
+                </span>
+              </div>
             </div>
+          </div>
+
+          {/* Self-Service WhatsApp Number Update Card */}
+          <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-3">
+            <div className="flex items-center gap-2 pb-2.5 border-b border-slate-100">
+              <MessageSquare className="w-4 h-4 text-emerald-600" />
+              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">No. HP Aktif / WhatsApp Saya</h4>
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Digunakan untuk pengisian otomatis formulir cuti dan notifikasi WhatsApp status permohonan Anda.
+            </p>
+            <form onSubmit={handleSavePhone} className="space-y-2.5">
+              <input
+                type="tel"
+                value={phoneInput}
+                onChange={e => {
+                  setPhoneInput(e.target.value);
+                  if (phoneError) setPhoneError('');
+                  if (phoneSuccess) setPhoneSuccess('');
+                }}
+                placeholder="081234567890 atau 6281234567890"
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
+              />
+              {phoneError && (
+                <p className="text-[11px] text-rose-600 font-semibold">{phoneError}</p>
+              )}
+              {phoneSuccess && (
+                <p className="text-[11px] text-emerald-700 font-semibold">{phoneSuccess}</p>
+              )}
+              <button
+                type="submit"
+                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 px-3 rounded-xl text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Simpan No. HP WhatsApp
+              </button>
+            </form>
           </div>
 
           {/* Security Guidelines */}

@@ -232,6 +232,65 @@ export interface NotificationDispatchLog {
   catatan: string;
 }
 
+export type FonnteEventKey =
+  | 'PENGAJUAN_BARU'
+  | 'VERIFIKASI_HR'
+  | 'PERTIMBANGAN_ATASAN'
+  | 'KEPUTUSAN_KADILMILTI'
+  | 'PEMBATALAN_PENCABUTAN'
+  | 'KONFIRMASI_PLH';
+
+export type FonnteDispatchStatus =
+  | 'sent'
+  | 'failed'
+  | 'skipped_missing_phone'
+  | 'skipped_disabled'
+  | 'skipped_duplicate';
+
+export type FonnteEventToggles = Record<FonnteEventKey, boolean>;
+
+export type FonnteTemplates = Record<FonnteEventKey, string>;
+
+export interface FonnteConfigPublic {
+  enabled: boolean;
+  hasToken: boolean;
+  maskedToken: string;
+  tokenSource: 'env' | 'store' | 'none';
+  endpoint: string;
+  countryCode: string;
+  delay: string;
+  events: FonnteEventToggles;
+  templates: FonnteTemplates;
+  updatedAt?: string;
+}
+
+export interface FonnteConfigUpdatePayload {
+  enabled?: boolean;
+  apiToken?: string;
+  endpoint?: string;
+  countryCode?: string;
+  delay?: string;
+  events?: Partial<FonnteEventToggles>;
+  templates?: Partial<FonnteTemplates>;
+}
+
+export interface FonnteDispatchLog {
+  id: string;
+  timestamp: string;
+  event: FonnteEventKey;
+  permohonanId?: string;
+  nomorSurat?: string;
+  recipientId?: string;
+  recipientName?: string;
+  recipientRole?: string;
+  targetPhoneMasked: string;
+  status: FonnteDispatchStatus;
+  idempotencyKey?: string;
+  errorMessage?: string;
+  httpStatus?: number;
+  messagePreview?: string;
+}
+
 export interface LogAktivitas {
   id: string;
   waktu: string;

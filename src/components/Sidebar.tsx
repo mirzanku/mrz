@@ -15,7 +15,8 @@ import {
   Building2,
   Database,
   KeyRound,
-  Bell
+  Bell,
+  MessageSquare
 } from 'lucide-react';
 import { isPendingUserAction } from '../utils/approvalUtils';
 
@@ -122,6 +123,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
       id: 'registrasi_akun',
       label: 'Registrasi Akun / Password',
       icon: UserPlus,
+      roles: ['ADMIN']
+    },
+    {
+      id: 'pengaturan_fonnte',
+      label: 'Notifikasi WA (Fonnte)',
+      icon: MessageSquare,
       roles: ['ADMIN']
     },
     {

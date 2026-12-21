@@ -49,21 +49,51 @@ async function startServer() {
       res.header('Vary', 'Origin');
     }
     res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Db-Host, X-Db-Port, X-Db-User, X-Db-Pass, X-Db-Name');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Db-Host, X-Db-Port, X-Db-User, X-Db-Pass, X-Db-Name, X-User-Id, X-User-Role');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(200);
     }
     next();
   });
 
+  // Phone normalization & validation helpers (Fonnte 628... format)
+  const normalizeWhatsAppNumber = (input?: string | null): string => {
+    if (!input) return '';
+    let digits = String(input).replace(/[^\d]/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('0062')) digits = '62' + digits.slice(4);
+    if (digits.startsWith('6208')) digits = '628' + digits.slice(4);
+    else if (digits.startsWith('08')) digits = '62' + digits.slice(1);
+    else if (digits.startsWith('8') && digits.length >= 8 && digits.length <= 13) digits = '62' + digits;
+    else if (digits.startsWith('0') && digits.length >= 9) digits = '62' + digits.slice(1);
+    return digits;
+  };
+
+  const isValidWhatsAppNumber = (input?: string | null): boolean => {
+    return /^628\d{7,13}$/.test(normalizeWhatsAppNumber(input));
+  };
+
+  const maskPhoneForLog = (input?: string | null): string => {
+    const normalized = normalizeWhatsAppNumber(input);
+    if (!normalized) return '-';
+    if (normalized.length <= 6) return '••••' + normalized.slice(-2);
+    return normalized.slice(0, 5) + '••••' + normalized.slice(-3);
+  };
+
+  const HR_ROLES = new Set(['HR', 'HR_DILMIL', 'HR_DILMILTOR']);
+  const KADILMILTI_ROLES = new Set(['KADILMILTI', 'KADILMIL', 'KADILMILTOR']);
+
   // Persistent Server JSON Store (atomic writes to prevent corruption across HP/PC requests)
   const STORE_DIR = path.resolve(process.cwd(), 'data');
   const STORE_FILE = path.resolve(STORE_DIR, 'ecuti-store.json');
+  const FONNTE_CONFIG_FILE = path.resolve(STORE_DIR, 'fonnte-config.json');
+  const FONNTE_LOGS_FILE = path.resolve(STORE_DIR, 'fonnte-logs.json');
 
   interface ServerStoreData {
     version: number;
     updatedAt: string;
     permohonan: any[];
+    pegawai: any[];
   }
 
   const ensureStoreDir = () => {
@@ -72,33 +102,84 @@ async function startServer() {
     }
   };
 
+  const writeAtomicJsonFile = (targetFile: string, payload: any) => {
+    ensureStoreDir();
+    const resolvedTarget = path.resolve(targetFile);
+    if (!resolvedTarget.startsWith(STORE_DIR + path.sep)) {
+      throw new Error('Invalid store file path.');
+    }
+    const base = path.basename(resolvedTarget);
+    const tmpFile = path.resolve(STORE_DIR, `.${base}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
+    if (!tmpFile.startsWith(STORE_DIR + path.sep)) {
+      throw new Error('Invalid temp store file path.');
+    }
+    fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, resolvedTarget);
+  };
+
   const readServerStore = (): ServerStoreData => {
     try {
       ensureStoreDir();
       if (!fs.existsSync(STORE_FILE)) {
-        return { version: 1, updatedAt: new Date().toISOString(), permohonan: [] };
+        return { version: 1, updatedAt: new Date().toISOString(), permohonan: [], pegawai: [] };
       }
       const raw = fs.readFileSync(STORE_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
       return {
         version: 1,
         updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
-        permohonan: Array.isArray(parsed?.permohonan) ? parsed.permohonan : []
+        permohonan: Array.isArray(parsed?.permohonan) ? parsed.permohonan : [],
+        pegawai: Array.isArray(parsed?.pegawai) ? parsed.pegawai : []
       };
     } catch (err) {
       console.error('Failed reading server store:', err);
-      return { version: 1, updatedAt: new Date().toISOString(), permohonan: [] };
+      return { version: 1, updatedAt: new Date().toISOString(), permohonan: [], pegawai: [] };
     }
   };
 
   const writeServerStore = (data: ServerStoreData) => {
-    ensureStoreDir();
-    const tmpFile = path.resolve(STORE_DIR, `.ecuti-store.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
-    if (!tmpFile.startsWith(STORE_DIR + path.sep) || !STORE_FILE.startsWith(STORE_DIR + path.sep)) {
-      throw new Error('Invalid store file path.');
+    writeAtomicJsonFile(STORE_FILE, data);
+  };
+
+  const mergePegawaiLists = (existing: any[], incoming: any[]): any[] => {
+    const map = new Map<string, any>();
+    for (const item of existing) {
+      if (item?.id) map.set(String(item.id), item);
     }
-    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf-8');
-    fs.renameSync(tmpFile, STORE_FILE);
+    for (const item of incoming) {
+      if (!item?.id) continue;
+      const id = String(item.id);
+      const prev = map.get(id) || {};
+      const nextNoHp = item.noHp !== undefined && item.noHp !== null && String(item.noHp).trim() !== ''
+        ? normalizeWhatsAppNumber(item.noHp)
+        : (item.noHp === '' ? '' : (prev.noHp || ''));
+      map.set(id, { ...prev, ...item, id, noHp: nextNoHp });
+    }
+    return Array.from(map.values());
+  };
+
+  const getRecursiveSubordinateIdsServer = (supervisorId: string, pegawaiList: any[]): Set<string> => {
+    const childrenMap = new Map<string, string[]>();
+    for (const p of pegawaiList) {
+      if (!p?.id || !p?.atasanLangsungId || p.atasanLangsungId === p.id) continue;
+      const sup = String(p.atasanLangsungId);
+      const list = childrenMap.get(sup) || [];
+      list.push(String(p.id));
+      childrenMap.set(sup, list);
+    }
+    const visited = new Set<string>([supervisorId]);
+    const subs = new Set<string>();
+    const queue: string[] = [supervisorId];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const childId of childrenMap.get(cur) || []) {
+        if (visited.has(childId)) continue;
+        visited.add(childId);
+        subs.add(childId);
+        queue.push(childId);
+      }
+    }
+    return subs;
   };
 
   const mergeAuditTrails = (a: any[] = [], b: any[] = []): any[] => {
@@ -348,7 +429,8 @@ async function startServer() {
       writeServerStore({
         version: 1,
         updatedAt: savedAt,
-        permohonan: updatedList
+        permohonan: updatedList,
+        pegawai: store.pegawai
       });
 
       const mysqlSaved = await tryUpsertMysqlPermohonan(mergedRecord);
@@ -405,7 +487,8 @@ async function startServer() {
       writeServerStore({
         version: 1,
         updatedAt: savedAt,
-        permohonan: updatedList
+        permohonan: updatedList,
+        pegawai: store.pegawai
       });
 
       const mysqlSaved = await tryUpsertMysqlPermohonan(mergedRecord);
@@ -422,6 +505,131 @@ async function startServer() {
       return res.status(500).json({
         success: false,
         message: 'Gagal memperbarui permohonan di server: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  // Anti-IDOR Single Leave Document Endpoint (Ownership + Role + Hierarchy)
+  app.get('/api/storage/permohonan/:id', async (req, res) => {
+    const docId = String(req.params.id || '').trim();
+    const requesterId = String(req.headers['x-user-id'] || '').trim();
+    const requesterRole = String(req.headers['x-user-role'] || '').trim().toUpperCase();
+
+    if (!docId || docId.length > 80) {
+      return res.status(400).json({ success: false, message: 'ID dokumen cuti tidak valid.' });
+    }
+    if (!requesterId || !requesterRole) {
+      return res.status(401).json({ success: false, message: 'Identitas pengguna diperlukan untuk mengakses dokumen cuti.' });
+    }
+
+    try {
+      const store = readServerStore();
+      const mysqlState = await tryReadMysqlPermohonan();
+      const allPermohonan = mysqlState.connected
+        ? mergePermohonanCollections(store.permohonan, mysqlState.rows)
+        : store.permohonan;
+      const doc = allPermohonan.find((item: any) => String(item.id) === docId);
+
+      if (!doc) {
+        return res.status(404).json({ success: false, message: 'Dokumen permohonan cuti tidak ditemukan.' });
+      }
+
+      const isOwner = String(doc.pegawaiId) === requesterId;
+      const isPrivileged = requesterRole === 'ADMIN' || HR_ROLES.has(requesterRole) || KADILMILTI_ROLES.has(requesterRole);
+      const isAssignedPlh = doc.plhPegawaiId && String(doc.plhPegawaiId) === requesterId;
+      const isInApprovalTrail =
+        String(doc.verifikasiHr?.olehPegawaiId || '') === requesterId ||
+        String(doc.persetujuanAtasanLangsung?.olehPegawaiId || '') === requesterId ||
+        String(doc.keputusanKadilmilti?.olehPegawaiId || '') === requesterId;
+      const recursiveSubs = getRecursiveSubordinateIdsServer(requesterId, store.pegawai || []);
+      const isSupervisor = recursiveSubs.has(String(doc.pegawaiId));
+
+      if (!isOwner && !isPrivileged && !isAssignedPlh && !isInApprovalTrail && !isSupervisor) {
+        return res.status(403).json({
+          success: false,
+          message: 'Akses ditolak (403): Anda tidak memiliki kewenangan untuk melihat atau mencetak dokumen cuti milik pegawai lain.'
+        });
+      }
+
+      return res.json({ success: true, permohonan: doc });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal memuat dokumen permohonan cuti: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  // Persistent Pegawai Storage (ensures noHp & employee updates persist across HP/PC and backend Fonnte)
+  app.get('/api/storage/pegawai', (_req, res) => {
+    try {
+      const store = readServerStore();
+      return res.json({
+        success: true,
+        pegawai: store.pegawai || [],
+        updatedAt: store.updatedAt
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal memuat data pegawai dari server: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  app.post('/api/storage/pegawai', (req, res) => {
+    const incomingList = Array.isArray(req.body?.pegawai)
+      ? req.body.pegawai
+      : (req.body?.pegawai ? [req.body.pegawai] : (req.body?.id ? [req.body] : []));
+
+    if (incomingList.length === 0) {
+      return res.status(400).json({ success: false, message: 'Data pegawai tidak valid.' });
+    }
+
+    // Validate & normalize noHp if supplied
+    const sanitizedIncoming: any[] = [];
+    for (const raw of incomingList) {
+      if (!raw || typeof raw !== 'object' || !raw.id) {
+        return res.status(400).json({ success: false, message: 'ID pegawai wajib diisi.' });
+      }
+      const rawPhone = raw.noHp !== undefined ? String(raw.noHp || '').trim() : '';
+      let normalizedPhone = '';
+      if (rawPhone) {
+        normalizedPhone = normalizeWhatsAppNumber(rawPhone);
+        if (!/^628\d{7,13}$/.test(normalizedPhone)) {
+          return res.status(400).json({
+            success: false,
+            message: `Nomor HP / WhatsApp untuk ${raw.nama || raw.id} tidak valid. Gunakan format Indonesia yang diawali 08... atau 628...`
+          });
+        }
+      }
+      sanitizedIncoming.push({
+        ...raw,
+        id: String(raw.id).trim(),
+        noHp: raw.noHp !== undefined ? normalizedPhone : undefined
+      });
+    }
+
+    try {
+      const savedAt = new Date().toISOString();
+      const store = readServerStore();
+      const mergedPegawai = mergePegawaiLists(store.pegawai || [], sanitizedIncoming);
+      writeServerStore({
+        version: 1,
+        updatedAt: savedAt,
+        permohonan: store.permohonan || [],
+        pegawai: mergedPegawai
+      });
+      return res.json({
+        success: true,
+        pegawai: mergedPegawai,
+        savedAt,
+        message: 'Data pegawai & nomor WhatsApp berhasil disimpan ke server.'
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal menyimpan data pegawai ke server: ' + (err?.message || 'Error internal')
       });
     }
   });
@@ -1085,6 +1293,536 @@ async function startServer() {
       success: true,
       dispatched,
       message: notes.length > 0 ? notes.join(' ') : 'Hook notifikasi tercatat (in-app aktif).'
+    });
+  });
+
+  // =========================================================================
+  // Fonnte WhatsApp Gateway Configuration, Logs, Test & Non-Blocking Dispatch
+  // =========================================================================
+  const DEFAULT_FONNTE_TEMPLATES: Record<string, string> = {
+    PENGAJUAN_BARU:
+      '*E-Cuti Dilmilti V Makassar*\nPengajuan cuti baru masuk:\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Jenis: {jenis_cuti}\n• Tanggal: {tanggal_mulai} s/d {tanggal_selesai} ({jumlah_hari} hari)\n• Status: {status}\nMohon segera ditindaklanjuti pada aplikasi.',
+    VERIFIKASI_HR:
+      '*E-Cuti Dilmilti V Makassar*\nUpdate Verifikasi HR:\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Status: {status}\n• Pejabat: {pejabat}\n• Catatan: {catatan}',
+    PERTIMBANGAN_ATASAN:
+      '*E-Cuti Dilmilti V Makassar*\nUpdate Pertimbangan Atasan Langsung:\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Status: {status}\n• Pejabat: {pejabat}\n• Catatan: {catatan}',
+    KEPUTUSAN_KADILMILTI:
+      '*E-Cuti Dilmilti V Makassar*\nKeputusan Final Pejabat Berwenang:\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Jenis: {jenis_cuti}\n• Tanggal: {tanggal_mulai} s/d {tanggal_selesai}\n• Status: {status}\n• Pejabat: {pejabat}\n• Catatan: {catatan}\nSilakan unduh/cetak dokumen resmi pada aplikasi.',
+    PEMBATALAN_PENCABUTAN:
+      '*E-Cuti Dilmilti V Makassar*\nPemberitahuan Pembatalan / Pencabutan:\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Status: {status}\n• Oleh: {pejabat}\n• Alasan: {catatan}',
+    KONFIRMASI_PLH:
+      '*E-Cuti Dilmilti V Makassar*\nInformasi Pelaksana Harian (Plh):\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Tanggal: {tanggal_mulai} s/d {tanggal_selesai}\n• Status/Konfirmasi: {status}\n• Catatan: {catatan}'
+  };
+
+  const DEFAULT_FONNTE_EVENTS: Record<string, boolean> = {
+    PENGAJUAN_BARU: true,
+    VERIFIKASI_HR: true,
+    PERTIMBANGAN_ATASAN: true,
+    KEPUTUSAN_KADILMILTI: true,
+    PEMBATALAN_PENCABUTAN: true,
+    KONFIRMASI_PLH: true
+  };
+
+  interface FonnteStoredConfig {
+    enabled: boolean;
+    apiToken: string;
+    endpoint: string;
+    countryCode: string;
+    delay: string;
+    events: Record<string, boolean>;
+    templates: Record<string, string>;
+    updatedAt?: string;
+  }
+
+  const readFonnteConfig = (): FonnteStoredConfig => {
+    try {
+      ensureStoreDir();
+      if (!fs.existsSync(FONNTE_CONFIG_FILE)) {
+        return {
+          enabled: false,
+          apiToken: '',
+          endpoint: process.env.FONNTE_ENDPOINT || 'https://api.fonnte.com/send',
+          countryCode: process.env.FONNTE_COUNTRY_CODE || '62',
+          delay: process.env.FONNTE_DELAY || '2',
+          events: { ...DEFAULT_FONNTE_EVENTS },
+          templates: { ...DEFAULT_FONNTE_TEMPLATES }
+        };
+      }
+      const parsed = JSON.parse(fs.readFileSync(FONNTE_CONFIG_FILE, 'utf-8'));
+      return {
+        enabled: Boolean(parsed?.enabled),
+        apiToken: typeof parsed?.apiToken === 'string' ? parsed.apiToken : '',
+        endpoint: typeof parsed?.endpoint === 'string' && parsed.endpoint.trim()
+          ? parsed.endpoint.trim()
+          : (process.env.FONNTE_ENDPOINT || 'https://api.fonnte.com/send'),
+        countryCode: typeof parsed?.countryCode === 'string' && parsed.countryCode.trim()
+          ? parsed.countryCode.trim()
+          : (process.env.FONNTE_COUNTRY_CODE || '62'),
+        delay: typeof parsed?.delay === 'string' && parsed.delay.trim()
+          ? parsed.delay.trim()
+          : (process.env.FONNTE_DELAY || '2'),
+        events: { ...DEFAULT_FONNTE_EVENTS, ...(parsed?.events || {}) },
+        templates: { ...DEFAULT_FONNTE_TEMPLATES, ...(parsed?.templates || {}) },
+        updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : undefined
+      };
+    } catch (err) {
+      console.error('Failed reading Fonnte config:', err);
+      return {
+        enabled: false,
+        apiToken: '',
+        endpoint: process.env.FONNTE_ENDPOINT || 'https://api.fonnte.com/send',
+        countryCode: process.env.FONNTE_COUNTRY_CODE || '62',
+        delay: process.env.FONNTE_DELAY || '2',
+        events: { ...DEFAULT_FONNTE_EVENTS },
+        templates: { ...DEFAULT_FONNTE_TEMPLATES }
+      };
+    }
+  };
+
+  const resolveEffectiveFonnteToken = (cfg: FonnteStoredConfig): { token: string; source: 'env' | 'store' | 'none' } => {
+    const storeToken = (cfg.apiToken || '').trim();
+    if (storeToken) return { token: storeToken, source: 'store' };
+    const envToken = (process.env.FONNTE_API_TOKEN || '').trim();
+    if (envToken) return { token: envToken, source: 'env' };
+    return { token: '', source: 'none' };
+  };
+
+  const maskApiToken = (token: string): string => {
+    if (!token) return '';
+    if (token.length <= 4) return '••••';
+    return '••••••••' + token.slice(-4);
+  };
+
+  const toPublicFonnteConfig = (cfg: FonnteStoredConfig) => {
+    const resolved = resolveEffectiveFonnteToken(cfg);
+    return {
+      enabled: cfg.enabled,
+      hasToken: Boolean(resolved.token),
+      maskedToken: maskApiToken(resolved.token),
+      tokenSource: resolved.source,
+      endpoint: cfg.endpoint,
+      countryCode: cfg.countryCode,
+      delay: cfg.delay,
+      events: cfg.events,
+      templates: cfg.templates,
+      updatedAt: cfg.updatedAt
+    };
+  };
+
+  const readFonnteLogs = (): any[] => {
+    try {
+      ensureStoreDir();
+      if (!fs.existsSync(FONNTE_LOGS_FILE)) return [];
+      const parsed = JSON.parse(fs.readFileSync(FONNTE_LOGS_FILE, 'utf-8'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const appendFonnteLog = (entry: any) => {
+    try {
+      const current = readFonnteLogs();
+      const updated = [entry, ...current].slice(0, 200);
+      writeAtomicJsonFile(FONNTE_LOGS_FILE, updated);
+    } catch (err) {
+      console.error('Failed writing Fonnte log:', err);
+    }
+  };
+
+  const renderFonnteTemplate = (template: string, vars: Record<string, string | number | undefined>): string => {
+    return String(template || '').replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, key) => {
+      const val = vars[key];
+      return val !== undefined && val !== null && String(val).trim() !== '' ? String(val) : '-';
+    });
+  };
+
+  const requireAdminRole = (req: express.Request, res: express.Response): boolean => {
+    const role = String(req.headers['x-user-role'] || '').trim().toUpperCase();
+    if (role !== 'ADMIN') {
+      res.status(403).json({
+        success: false,
+        message: 'Akses ditolak: pengaturan gateway WhatsApp (Fonnte) hanya dapat dikelola oleh Administrator.'
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const sendViaFonnteGateway = async (params: {
+    endpoint: string;
+    token: string;
+    target: string;
+    message: string;
+    countryCode: string;
+    delay: string;
+  }): Promise<{ ok: boolean; status: number; errorMessage?: string }> => {
+    if (!isSafeWebhookUrl(params.endpoint)) {
+      return { ok: false, status: 0, errorMessage: 'Endpoint Fonnte tidak valid atau harus menggunakan HTTPS.' };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const formBody = new URLSearchParams();
+      formBody.set('target', params.target);
+      formBody.set('message', params.message);
+      formBody.set('countryCode', params.countryCode || '62');
+      if (params.delay !== undefined && params.delay !== '') {
+        formBody.set('delay', String(params.delay));
+      }
+
+      // IMPORTANT: Fonnte expects raw token in Authorization header WITHOUT "Bearer " prefix
+      const resp = await fetch(params.endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: params.token,
+          'Content-Type': 'application/x-www-form-urlencoded'
+        },
+        body: formBody.toString(),
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+
+      const text = await resp.text();
+      let json: any = null;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = null;
+      }
+
+      if (!resp.ok) {
+        return {
+          ok: false,
+          status: resp.status,
+          errorMessage: json?.reason || json?.message || `HTTP ${resp.status} dari gateway Fonnte.`
+        };
+      }
+
+      if (json && json.status === false) {
+        return {
+          ok: false,
+          status: resp.status,
+          errorMessage: json.reason || json.message || 'Gateway Fonnte menolak pesan.'
+        };
+      }
+
+      return { ok: true, status: resp.status };
+    } catch (err: any) {
+      clearTimeout(timer);
+      return {
+        ok: false,
+        status: 0,
+        errorMessage: err?.name === 'AbortError'
+          ? 'Koneksi ke gateway Fonnte timeout (8 detik).'
+          : (err?.message || 'Gagal terhubung ke gateway Fonnte.')
+      };
+    }
+  };
+
+  app.get('/api/fonnte/config', (req, res) => {
+    if (!requireAdminRole(req, res)) return;
+    const cfg = readFonnteConfig();
+    const logs = readFonnteLogs().slice(0, 50);
+    return res.json({
+      success: true,
+      config: toPublicFonnteConfig(cfg),
+      logs
+    });
+  });
+
+  app.post('/api/fonnte/config', (req, res) => {
+    if (!requireAdminRole(req, res)) return;
+    const body = req.body || {};
+    const current = readFonnteConfig();
+
+    const nextEndpoint = typeof body.endpoint === 'string' && body.endpoint.trim()
+      ? body.endpoint.trim()
+      : current.endpoint;
+
+    if (!isSafeWebhookUrl(nextEndpoint)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Endpoint Fonnte wajib menggunakan URL HTTPS yang valid (contoh: https://api.fonnte.com/send).'
+      });
+    }
+
+    const nextCountryCode = String(body.countryCode ?? current.countryCode ?? '62').replace(/[^\d]/g, '') || '62';
+    const nextDelayNum = Math.min(60, Math.max(0, Number(body.delay ?? current.delay ?? 2) || 0));
+
+    // Only update apiToken if user entered a brand new non-masked token; keep existing otherwise
+    let nextToken = current.apiToken;
+    if (typeof body.apiToken === 'string') {
+      const candidate = body.apiToken.trim();
+      if (candidate && !candidate.includes('••')) {
+        nextToken = candidate;
+      }
+    }
+
+    const nextEvents: Record<string, boolean> = { ...current.events };
+    if (body.events && typeof body.events === 'object') {
+      for (const k of Object.keys(DEFAULT_FONNTE_EVENTS)) {
+        if (typeof body.events[k] === 'boolean') nextEvents[k] = body.events[k];
+      }
+    }
+
+    const nextTemplates: Record<string, string> = { ...current.templates };
+    if (body.templates && typeof body.templates === 'object') {
+      for (const k of Object.keys(DEFAULT_FONNTE_TEMPLATES)) {
+        if (typeof body.templates[k] === 'string' && body.templates[k].trim()) {
+          nextTemplates[k] = body.templates[k].slice(0, 2000);
+        }
+      }
+    }
+
+    const updated: FonnteStoredConfig = {
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : current.enabled,
+      apiToken: nextToken,
+      endpoint: nextEndpoint,
+      countryCode: nextCountryCode,
+      delay: String(nextDelayNum),
+      events: nextEvents,
+      templates: nextTemplates,
+      updatedAt: new Date().toISOString()
+    };
+
+    try {
+      writeAtomicJsonFile(FONNTE_CONFIG_FILE, updated);
+      return res.json({
+        success: true,
+        config: toPublicFonnteConfig(updated),
+        message: 'Pengaturan notifikasi WhatsApp (Fonnte) berhasil disimpan di server.'
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal menyimpan konfigurasi Fonnte: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  app.get('/api/fonnte/logs', (req, res) => {
+    if (!requireAdminRole(req, res)) return;
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+    return res.json({
+      success: true,
+      logs: readFonnteLogs().slice(0, limit)
+    });
+  });
+
+  app.post('/api/fonnte/test', async (req, res) => {
+    if (!requireAdminRole(req, res)) return;
+    const { targetPhone, message } = req.body || {};
+    const cfg = readFonnteConfig();
+    const resolved = resolveEffectiveFonnteToken(cfg);
+
+    if (!resolved.token) {
+      return res.status(400).json({
+        success: false,
+        message: 'API Token Fonnte belum dikonfigurasi (isi di form atau environment variable FONNTE_API_TOKEN).'
+      });
+    }
+
+    const normalizedTarget = normalizeWhatsAppNumber(targetPhone);
+    if (!isValidWhatsAppNumber(normalizedTarget)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Nomor tujuan uji coba tidak valid. Gunakan format Indonesia (contoh: 081234567890 atau 6281234567890).'
+      });
+    }
+
+    const testMessage = String(message || '').trim() ||
+      `*Uji Coba E-Cuti Dilmilti V Makassar*\nKoneksi notifikasi WhatsApp melalui gateway Fonnte berjalan normal pada ${new Date().toLocaleString('id-ID')}.`;
+
+    const result = await sendViaFonnteGateway({
+      endpoint: cfg.endpoint,
+      token: resolved.token,
+      target: normalizedTarget,
+      message: testMessage,
+      countryCode: cfg.countryCode,
+      delay: '0'
+    });
+
+    const logEntry = {
+      id: 'WALOG-TEST-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      event: 'KEPUTUSAN_KADILMILTI',
+      recipientName: 'Uji Coba Admin',
+      recipientRole: 'ADMIN',
+      targetPhoneMasked: maskPhoneForLog(normalizedTarget),
+      status: result.ok ? 'sent' : 'failed',
+      idempotencyKey: 'TEST:' + Date.now(),
+      httpStatus: result.status || undefined,
+      errorMessage: result.errorMessage,
+      messagePreview: testMessage.slice(0, 120)
+    };
+    appendFonnteLog(logEntry);
+
+    if (!result.ok) {
+      return res.status(200).json({
+        success: false,
+        message: `Gagal mengirim pesan uji ke gateway Fonnte: ${result.errorMessage || 'Kesalahan tidak diketahui.'}`,
+        log: logEntry
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: `Pesan uji berhasil dikirim ke ${maskPhoneForLog(normalizedTarget)} melalui Fonnte!`,
+      log: logEntry
+    });
+  });
+
+  app.post('/api/fonnte/dispatch', (req, res) => {
+    const body = req.body || {};
+    const eventKey = String(body.event || '').trim().toUpperCase();
+    const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+    const recipients = Array.isArray(body.recipients) ? body.recipients : [];
+    const variables = body.variables && typeof body.variables === 'object' ? body.variables : {};
+    const permohonanId = typeof body.permohonanId === 'string' ? body.permohonanId.trim() : undefined;
+    const nomorSurat = typeof body.nomorSurat === 'string' ? body.nomorSurat.trim() : undefined;
+
+    if (!eventKey || !(eventKey in DEFAULT_FONNTE_EVENTS) || recipients.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payload dispatch Fonnte tidak lengkap.'
+      });
+    }
+
+    const cfg = readFonnteConfig();
+    const resolved = resolveEffectiveFonnteToken(cfg);
+    const store = readServerStore();
+    const storedPegawaiMap = new Map<string, any>();
+    for (const p of store.pegawai || []) {
+      if (p?.id) storedPegawaiMap.set(String(p.id), p);
+    }
+
+    // Always return immediately so leave workflow is never blocked by WhatsApp gateway
+    res.json({
+      success: true,
+      queued: recipients.length,
+      message: 'Pengiriman notifikasi WhatsApp dijadwalkan di latar belakang.'
+    });
+
+    // Execute async non-blocking dispatch
+    (async () => {
+      const existingLogs = readFonnteLogs();
+      const usedKeys = new Set<string>(
+        existingLogs
+          .filter((l: any) => l?.idempotencyKey && l.status !== 'failed')
+          .map((l: any) => String(l.idempotencyKey))
+      );
+
+      for (const r of recipients) {
+        if (!r || typeof r !== 'object') continue;
+        const recipientId = r.id ? String(r.id) : undefined;
+        const recipientName = String(r.nama || recipientId || 'Penerima');
+        const recipientRole = r.role ? String(r.role) : undefined;
+        const itemKey = idempotencyKey ? `${idempotencyKey}:${recipientId || recipientName}` : '';
+
+        if (itemKey && usedKeys.has(itemKey)) {
+          appendFonnteLog({
+            id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+            timestamp: new Date().toISOString(),
+            event: eventKey,
+            permohonanId,
+            nomorSurat,
+            recipientId,
+            recipientName,
+            recipientRole,
+            targetPhoneMasked: maskPhoneForLog(r.noHp),
+            status: 'skipped_duplicate',
+            idempotencyKey: itemKey,
+            errorMessage: 'Duplikat dicegah (idempotency key sudah diproses).'
+          });
+          continue;
+        }
+
+        // Resolve phone number from server pegawai store first, then fallback to payload noHp
+        const storedPegawai = recipientId ? storedPegawaiMap.get(recipientId) : undefined;
+        const rawPhone = storedPegawai?.noHp || r.noHp || '';
+        const normalizedPhone = normalizeWhatsAppNumber(rawPhone);
+
+        const template = cfg.templates[eventKey] || DEFAULT_FONNTE_TEMPLATES[eventKey] || '';
+        const renderedMessage = renderFonnteTemplate(template, {
+          ...variables,
+          penerima: recipientName
+        });
+
+        if (!cfg.enabled || !cfg.events[eventKey] || !resolved.token) {
+          appendFonnteLog({
+            id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+            timestamp: new Date().toISOString(),
+            event: eventKey,
+            permohonanId,
+            nomorSurat,
+            recipientId,
+            recipientName,
+            recipientRole,
+            targetPhoneMasked: maskPhoneForLog(normalizedPhone),
+            status: 'skipped_disabled',
+            idempotencyKey: itemKey || undefined,
+            errorMessage: !cfg.enabled
+              ? 'Notifikasi WhatsApp Fonnte sedang dinonaktifkan.'
+              : !resolved.token
+              ? 'API Token Fonnte belum diisi.'
+              : `Event ${eventKey} dinonaktifkan.`,
+            messagePreview: renderedMessage.slice(0, 120)
+          });
+          continue;
+        }
+
+        if (!isValidWhatsAppNumber(normalizedPhone)) {
+          appendFonnteLog({
+            id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+            timestamp: new Date().toISOString(),
+            event: eventKey,
+            permohonanId,
+            nomorSurat,
+            recipientId,
+            recipientName,
+            recipientRole,
+            targetPhoneMasked: '-',
+            status: 'skipped_missing_phone',
+            idempotencyKey: itemKey || undefined,
+            errorMessage: 'Nomor HP / WhatsApp penerima kosong atau tidak valid.',
+            messagePreview: renderedMessage.slice(0, 120)
+          });
+          continue;
+        }
+
+        const sendRes = await sendViaFonnteGateway({
+          endpoint: cfg.endpoint,
+          token: resolved.token,
+          target: normalizedPhone,
+          message: renderedMessage,
+          countryCode: cfg.countryCode,
+          delay: cfg.delay
+        });
+
+        if (itemKey && sendRes.ok) {
+          usedKeys.add(itemKey);
+        }
+
+        appendFonnteLog({
+          id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+          timestamp: new Date().toISOString(),
+          event: eventKey,
+          permohonanId,
+          nomorSurat,
+          recipientId,
+          recipientName,
+          recipientRole,
+          targetPhoneMasked: maskPhoneForLog(normalizedPhone),
+          status: sendRes.ok ? 'sent' : 'failed',
+          idempotencyKey: itemKey || undefined,
+          httpStatus: sendRes.status || undefined,
+          errorMessage: sendRes.errorMessage,
+          messagePreview: renderedMessage.slice(0, 120)
+        });
+      }
+    })().catch((err) => {
+      console.error('Background Fonnte dispatch error:', err);
     });
   });
 

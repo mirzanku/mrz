@@ -18,6 +18,7 @@ import { BackupRestore } from './components/BackupRestore';
 import { UbahPassword } from './components/UbahPassword';
 import { NotificationCenter } from './components/NotificationCenter';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { FonnteSettings } from './components/FonnteSettings';
 import { ShieldAlert } from 'lucide-react';
 
 const AccessDeniedView: React.FC<{ setActiveTab: (tab: string) => void }> = ({ setActiveTab }) => {
@@ -80,18 +81,20 @@ function AppContent() {
         if (!isLeadership) return <AccessDeniedView setActiveTab={setActiveTab} />;
         return <PlhLeadershipManager />;
       case 'rekap':
-        return <SuratCutiPrint selectedId={selectedPermohonanId} />;
+        return <SuratCutiPrint selectedId={selectedPermohonanId} setActiveTab={setActiveTab} />;
       case 'pegawai':
       case 'setup_instansi':
       case 'backup_restore':
       case 'penomoran':
       case 'registrasi_akun':
+      case 'pengaturan_fonnte':
         if (!isAdmin) return <AccessDeniedView setActiveTab={setActiveTab} />;
         if (activeTab === 'pegawai') return <PegawaiCRUD />;
         if (activeTab === 'setup_instansi') return <SetupInstansi />;
         if (activeTab === 'backup_restore') return <BackupRestore />;
         if (activeTab === 'penomoran') return <AdminNumberingSettings />;
         if (activeTab === 'registrasi_akun') return <RegistrasiAkun />;
+        if (activeTab === 'pengaturan_fonnte') return <FonnteSettings />;
         return <Dashboard setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'ubah_password':
         return <UbahPassword />;

@@ -692,6 +692,60 @@ export async function deletePegawaiFromMySQL(id: string): Promise<boolean> {
 }
 
 /**
+ * Save one or more Pegawai records (including normalized noHp) to persistent server storage.
+ */
+export async function savePegawaiToServer(
+  pegawai: Pegawai | Pegawai[]
+): Promise<{ success: boolean; pegawai?: Pegawai[]; message?: string }> {
+  const payload = Array.isArray(pegawai) ? { pegawai } : { pegawai: [pegawai] };
+  const res = await safeFetchJson(
+    '/api/storage/pegawai',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify(payload)
+    },
+    5000
+  );
+  if (res.ok && res.data?.success) {
+    return {
+      success: true,
+      pegawai: Array.isArray(res.data.pegawai) ? (res.data.pegawai as Pegawai[]) : undefined,
+      message: res.data.message
+    };
+  }
+  return {
+    success: false,
+    message: res.data?.message || res.error || 'Gagal menyimpan data pegawai ke server.'
+  };
+}
+
+/**
+ * Fetch Pegawai records from persistent server storage to sync updated WhatsApp numbers across HP/PC.
+ */
+export async function fetchPegawaiFromServer(): Promise<{ success: boolean; pegawai: Pegawai[] }> {
+  const res = await safeFetchJson(
+    '/api/storage/pegawai',
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store'
+    },
+    4000
+  );
+  if (res.ok && res.data?.success && Array.isArray(res.data.pegawai)) {
+    return {
+      success: true,
+      pegawai: res.data.pegawai as Pegawai[]
+    };
+  }
+  return { success: false, pegawai: [] };
+}
+
+/**
  * Save a single Permohonan Cuti strictly to persistent server storage (PHP/MySQL and/or Node.js server store).
  * Never fakes success if POST fails.
  */

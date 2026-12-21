@@ -735,10 +735,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
               </div>
 
               {/* Subordinate Filter Controls & Search */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-2 border-t border-[#012f6c] text-xs">
+              <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5 pt-2 border-t border-[#012f6c] text-xs">
                 
-                {/* Filter Scope Toggle Buttons */}
-                <div className="flex items-center bg-[#012f6c] p-1 rounded-xl border border-[#023e8a]/50 gap-1 overflow-x-auto">
+                {/* Filter Scope Toggle Buttons (wrap cleanly so 'Pengajuan Saya' never clips) */}
+                <div className="flex flex-wrap items-center bg-[#012f6c] p-1.5 rounded-xl border border-[#023e8a]/50 gap-1.5">
                   {(isAtasan || isHR) ? (
                     <>
                       <button
@@ -749,7 +749,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                             : 'text-slate-200 hover:text-white hover:bg-[#022c5c]'
                         }`}
                       >
-                        <Users className="w-3.5 h-3.5" />
+                        <Users className="w-3.5 h-3.5 shrink-0" />
                         Bawahan
                       </button>
 
@@ -761,8 +761,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                             : 'text-slate-200 hover:text-white hover:bg-[#022c5c]'
                         }`}
                       >
-                        <Users className="w-3.5 h-3.5" />
-                        Bawahan & Saya
+                        <Users className="w-3.5 h-3.5 shrink-0" />
+                        Bawahan &amp; Saya
                       </button>
 
                       <button
@@ -773,7 +773,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                             : 'text-slate-200 hover:text-white hover:bg-[#022c5c]'
                         }`}
                       >
-                        <UserCheck className="w-3.5 h-3.5" />
+                        <UserCheck className="w-3.5 h-3.5 shrink-0" />
                         Pengajuan Saya
                       </button>
 
@@ -786,14 +786,14 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                               : 'text-slate-200 hover:text-white hover:bg-[#022c5c]'
                           }`}
                         >
-                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                           Semua Pegawai
                         </button>
                       )}
                     </>
                   ) : (
                     <span className="px-3 py-1.5 text-amber-300 font-bold flex items-center gap-1.5 text-[11px]">
-                      <UserCheck className="w-3.5 h-3.5" />
+                      <UserCheck className="w-3.5 h-3.5 shrink-0" />
                       Pengajuan Cuti Akun Saya ({recentPermohonanList.length})
                     </span>
                   )}
@@ -1132,9 +1132,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                   const sisa = subKuota.tahunIni + subKuota.tahunLalu - subKuota.terpakai;
                   const depth = subordinateDepthById[sub.id] || 1;
                   return (
-                    <div key={sub.id} className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between hover:bg-slate-100/70 transition">
-                      <div className="min-w-0 pr-2">
-                        <div className="font-bold text-xs text-slate-900 truncate flex items-center gap-1.5">
+                    <div key={sub.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-3 hover:bg-slate-100/70 transition">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="font-bold text-xs text-slate-900 flex items-center gap-1.5 min-w-0">
                           <span className="truncate">{sub.nama}</span>
                           <span className={`shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded border ${
                             depth === 1 ? 'bg-sky-50 text-sky-700 border-sky-200' : 'bg-indigo-50 text-indigo-700 border-indigo-200'
@@ -1144,9 +1144,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                         </div>
                         <div className="text-[10px] text-slate-500 truncate">{sub.jabatan}</div>
                       </div>
-                      <div className="text-right shrink-0">
-                        <span className="text-xs font-bold text-slate-800 block">Sisa: {sisa} hr</span>
-                        <span className="text-[10px] text-emerald-600 font-semibold">{subLeaves.length} Cuti</span>
+                      <div className="text-right shrink-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200/80 shadow-2xs space-y-0.5">
+                        <span className="text-[11px] font-extrabold text-amber-700 leading-tight block whitespace-nowrap">Sisa: {sisa} hr</span>
+                        <span className="text-[10px] text-emerald-600 font-semibold leading-tight block whitespace-nowrap">{subLeaves.length} Cuti</span>
                       </div>
                     </div>
                   );

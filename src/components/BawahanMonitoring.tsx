@@ -105,14 +105,14 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
                 <p className="text-[11px] font-mono text-slate-400 mt-0.5">NIP/NRP: {sub.nipNrp}</p>
 
                 {/* Leave Quota Metrics */}
-                <div className="mt-4 p-3 bg-slate-50 rounded-xl border border-slate-100 grid grid-cols-2 gap-2 text-center">
-                  <div>
-                    <span className="text-[10px] text-slate-400 uppercase font-semibold block">Sisa Cuti N & N-1</span>
-                    <span className="text-base font-black text-amber-600">{sisaKuota} Hari</span>
+                <div className="mt-4 grid grid-cols-2 gap-3 text-center">
+                  <div className="px-3 py-2.5 bg-amber-50/70 rounded-xl border border-amber-200/70 space-y-1">
+                    <span className="text-[10px] text-amber-900/80 uppercase font-semibold block leading-tight">Sisa Cuti N &amp; N-1</span>
+                    <span className="text-base font-black text-amber-700 block leading-tight">{sisaKuota} Hari</span>
                   </div>
-                  <div>
-                    <span className="text-[10px] text-slate-400 uppercase font-semibold block">Cuti Terpakai</span>
-                    <span className="text-base font-black text-slate-700">{kuota.terpakai} Hari</span>
+                  <div className="px-3 py-2.5 bg-slate-50 rounded-xl border border-slate-200/80 space-y-1">
+                    <span className="text-[10px] text-slate-500 uppercase font-semibold block leading-tight">Cuti Terpakai</span>
+                    <span className="text-base font-black text-slate-700 block leading-tight">{kuota.terpakai} Hari</span>
                   </div>
                 </div>
 

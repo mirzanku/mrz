@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { PermohonanCuti, Pegawai, JenisAksiPembatalan } from '../types';
-import { Printer, Search, ShieldCheck, Ban, X, CheckCircle2, AlertTriangle, RotateCcw } from 'lucide-react';
+import { Printer, Search, ShieldCheck, ShieldAlert, Ban, X, CheckCircle2, AlertTriangle, RotateCcw } from 'lucide-react';
 import { getLokasiTanggalFormatted, formatIndonesianDate, formatDDMMYYYY } from '../utils/dateUtils';
 import {
   isHrRole,
@@ -13,19 +13,25 @@ import {
   isQuotaCurrentlyDeducted,
   getSuspensionMetadata,
   getDocumentWatermarkInfo,
-  getReadableStatusLabel
+  getReadableStatusLabel,
+  canUserViewOrPrintPermohonan,
+  getSubordinateHierarchy
 } from '../utils/approvalUtils';
 
 interface PrintProps {
   selectedId?: string;
+  setActiveTab?: (tab: string) => void;
 }
 
-export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
+export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId, setActiveTab }) => {
   const {
     currentUser,
     permohonanList,
     pegawaiList,
     plhDelegations,
+    isCurrentUserPlhKadilmilti,
+    isCurrentUserPlhWakadilmilti,
+    isCurrentUserPlhAtasanLangsung,
     instansiConfig,
     cancelPermohonan,
     requestCancellationOrSuspension
@@ -41,23 +47,32 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
   const [requestCancelError, setRequestCancelError] = useState('');
   const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const plhFlags = {
+    isCurrentUserPlhKadilmilti,
+    isCurrentUserPlhWakadilmilti,
+    isCurrentUserPlhAtasanLangsung
+  };
+
   const isAdminOrHR =
     currentUser.role === 'ADMIN' ||
     isHrRole(currentUser.role) ||
-    isKadilmiltiRole(currentUser.role);
-  const mySubordinateIds = pegawaiList.filter(p => p.atasanLangsungId === currentUser.id).map(p => p.id);
-  const isAtasan = currentUser.role === 'ATASAN_LANGSUNG' || mySubordinateIds.length > 0;
+    isKadilmiltiRole(currentUser.role) ||
+    isCurrentUserPlhKadilmilti ||
+    isCurrentUserPlhWakadilmilti;
+  const hierarchy = getSubordinateHierarchy(currentUser.id, pegawaiList);
+  const isAtasan = currentUser.role === 'ATASAN_LANGSUNG' || hierarchy.ids.length > 0;
 
-  // Filter requests according to user's authority scope
-  const availablePermohonan = permohonanList.filter(p => {
-    if (isAdminOrHR) {
-      return true;
-    }
-    if (isAtasan) {
-      return mySubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id;
-    }
-    return p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id;
-  });
+  // Filter requests strictly using Ownership + Role + Recursive Hierarchy + Plh delegation (anti-IDOR)
+  const availablePermohonan = permohonanList.filter(p =>
+    canUserViewOrPrintPermohonan(p, currentUser, pegawaiList, plhFlags, plhDelegations)
+  );
+
+  const requestedRecord = selectedId ? permohonanList.find(p => p.id === selectedId) : undefined;
+  const isUnauthorizedSelected = Boolean(
+    selectedId &&
+    requestedRecord &&
+    !canUserViewOrPrintPermohonan(requestedRecord, currentUser, pegawaiList, plhFlags, plhDelegations)
+  );
 
   const [activePermohonanId, setActivePermohonanId] = useState<string>(selectedId || availablePermohonan[0]?.id || '');
   const [searchTerm, setSearchTerm] = useState('');
@@ -66,12 +81,14 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
   useEffect(() => {
     if (selectedId && availablePermohonan.some(p => p.id === selectedId)) {
       setActivePermohonanId(selectedId);
-    } else if (!availablePermohonan.some(p => p.id === activePermohonanId)) {
+    } else if (!selectedId && !availablePermohonan.some(p => p.id === activePermohonanId)) {
       setActivePermohonanId(availablePermohonan[0]?.id || '');
     }
   }, [selectedId, availablePermohonan, activePermohonanId]);
 
-  const activePermohonan = availablePermohonan.find(p => p.id === activePermohonanId) || availablePermohonan[0];
+  const activePermohonan = isUnauthorizedSelected
+    ? undefined
+    : (availablePermohonan.find(p => p.id === activePermohonanId) || availablePermohonan[0]);
 
   const kadilmiltiDefinitif = pegawaiList.find(p => p.role === 'KADILMILTI') || pegawaiList.find(p => p.id === 'P001');
 
@@ -95,6 +112,28 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
   const numberToWords = (n: number): string => {
     return `${n} (${getWordForNumber(n)})`;
   };
+
+  if (isUnauthorizedSelected) {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-rose-200 shadow-sm max-w-lg mx-auto text-center space-y-4 my-12">
+        <div className="w-16 h-16 bg-rose-100 text-rose-600 rounded-full flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-8 h-8" />
+        </div>
+        <h3 className="text-xl font-bold text-slate-900">Akses Dokumen Ditolak (403)</h3>
+        <p className="text-xs text-slate-600 leading-relaxed">
+          Anda tidak memiliki kewenangan untuk melihat, mempratinjau, atau mencetak dokumen cuti milik pegawai lain di luar kepemilikan, hierarki atasan-bawahan, atau peran <strong className="font-mono text-slate-900">[{currentUser.role}]</strong> Anda.
+        </p>
+        {setActiveTab && (
+          <button
+            onClick={() => setActiveTab('dashboard')}
+            className="bg-[#023e8a] hover:bg-[#012f6c] text-white font-bold px-5 py-2.5 rounded-xl text-xs transition shadow-md cursor-pointer"
+          >
+            Kembali ke Dashboard
+          </button>
+        )}
+      </div>
+    );
+  }
 
   if (!activePermohonan) {
     return (
@@ -514,8 +553,8 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 shrink-0">
           <span className="inline-block w-2 h-2 rounded-full bg-amber-500"></span>
           <span>Scope:</span>
-          <span className="bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold px-2.5 py-0.5 rounded-full">
-            {isAdminOrHR ? 'Seluruh Instansi' : isAtasan ? 'Bawahan & Cuti Saya' : 'Cuti Saya'}
+          <span className="bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold px-2.5 py-0.5 rounded-full whitespace-nowrap">
+            {isAdminOrHR ? 'Seluruh Instansi' : isAtasan ? 'Bawahan/Turunan & Cuti Saya' : 'Cuti Saya'}
           </span>
         </div>
 

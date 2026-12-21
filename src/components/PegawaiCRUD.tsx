@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Pegawai, KategoriPegawai, Role } from '../types';
-import { UserPlus, Search, Edit3, Trash2, Filter, Shield, UserCheck, Layers, X, Check, RefreshCw } from 'lucide-react';
+import { UserPlus, Search, Edit3, Trash2, Filter, Shield, UserCheck, Layers, X, Check, RefreshCw, AlertCircle, MessageSquare } from 'lucide-react';
 import { uploadFileToServer } from '../services/apiService';
+import { isValidWhatsAppNumber, normalizeWhatsAppNumber } from '../utils/phoneUtils';
 
 export const PegawaiCRUD: React.FC = () => {
   const { pegawaiList, addPegawai, updatePegawai, deletePegawai } = useApp();
@@ -12,6 +13,8 @@ export const PegawaiCRUD: React.FC = () => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [uploadingTtd, setUploadingTtd] = useState(false);
   const [uploadingStempel, setUploadingStempel] = useState(false);
+  const [addError, setAddError] = useState('');
+  const [editError, setEditError] = useState('');
 
   // New Employee Form State
   const [formData, setFormData] = useState<Omit<Pegawai, 'id'>>({
@@ -98,11 +101,24 @@ export const PegawaiCRUD: React.FC = () => {
 
   const handleSubmitNew = (e: React.FormEvent) => {
     e.preventDefault();
+    setAddError('');
     if (!formData.nama || !formData.nipNrp || !formData.jabatan) {
-      alert('Mohon isi field NIP/NRP, Nama, dan Jabatan!');
+      setAddError('Mohon isi field NIP/NRP, Nama, dan Jabatan!');
       return;
     }
-    addPegawai(formData);
+    const rawHp = (formData.noHp || '').trim();
+    if (!rawHp) {
+      setAddError('Nomor HP Aktif / WhatsApp wajib diisi untuk notifikasi cuti.');
+      return;
+    }
+    if (!isValidWhatsAppNumber(rawHp)) {
+      setAddError('Format No. HP / WhatsApp tidak valid. Gunakan nomor seluler Indonesia (contoh: 081234567890 atau 6281234567890).');
+      return;
+    }
+    addPegawai({
+      ...formData,
+      noHp: normalizeWhatsAppNumber(rawHp)
+    });
     setShowAddModal(false);
     // Reset form
     setFormData({
@@ -124,7 +140,16 @@ export const PegawaiCRUD: React.FC = () => {
   const handleUpdate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingPegawai) return;
-    updatePegawai(editingPegawai.id, editingPegawai);
+    setEditError('');
+    const rawHp = (editingPegawai.noHp || '').trim();
+    if (rawHp && !isValidWhatsAppNumber(rawHp)) {
+      setEditError('Format No. HP / WhatsApp tidak valid. Gunakan nomor seluler Indonesia (contoh: 081234567890 atau 6281234567890).');
+      return;
+    }
+    updatePegawai(editingPegawai.id, {
+      ...editingPegawai,
+      noHp: rawHp ? normalizeWhatsAppNumber(rawHp) : ''
+    });
     setEditingPegawai(null);
   };
 
@@ -211,8 +236,18 @@ export const PegawaiCRUD: React.FC = () => {
                       <div className="text-[10px] text-slate-500 font-medium">
                         {p.pangkatGolongan} • <span className={`font-bold ${p.kategori === 'TNI' ? 'text-amber-700' : 'text-[#023e8a]'}`}>{p.kategori}</span>
                       </div>
-                      <div className="text-[10px] text-slate-500 font-mono mt-0.5 flex items-center gap-1">
-                        <span>📞 {p.noHp || '-'}</span>
+                      <div className="text-[10px] mt-1 flex items-center gap-1.5 flex-wrap">
+                        {p.noHp && isValidWhatsAppNumber(p.noHp) ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono font-semibold">
+                            <MessageSquare className="w-2.5 h-2.5" />
+                            {normalizeWhatsAppNumber(p.noHp)}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                            <AlertCircle className="w-2.5 h-2.5 text-amber-600" />
+                            Belum ada No. HP
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="p-3.5">
@@ -353,14 +388,28 @@ export const PegawaiCRUD: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">No. HP / WhatsApp *</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">No. HP Aktif / WhatsApp *</label>
                   <input
-                    type="text"
+                    type="tel"
+                    required
                     placeholder="Contoh: 081234567890"
                     value={formData.noHp}
-                    onChange={e => setFormData({ ...formData, noHp: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                    onChange={e => {
+                      setFormData({ ...formData, noHp: e.target.value });
+                      if (addError) setAddError('');
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
+                  {formData.noHp && (
+                    <p className={`text-[10px] mt-1 font-mono ${isValidWhatsAppNumber(formData.noHp) ? 'text-emerald-700' : 'text-rose-600'}`}>
+                      {isValidWhatsAppNumber(formData.noHp)
+                        ? `✓ Format WA: ${normalizeWhatsAppNumber(formData.noHp)}`
+                        : 'Format belum valid (awalan 08... atau 628...)'}
+                    </p>
+                  )}
+                  {addError && (
+                    <p className="text-[10px] mt-1 text-rose-600 font-semibold">{addError}</p>
+                  )}
                 </div>
 
                 <div>
@@ -629,13 +678,31 @@ export const PegawaiCRUD: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">No. HP / WhatsApp</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">No. HP Aktif / WhatsApp</label>
                   <input
-                    type="text"
+                    type="tel"
+                    placeholder="Contoh: 081234567890"
                     value={editingPegawai.noHp || ''}
-                    onChange={e => setEditingPegawai({ ...editingPegawai, noHp: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                    onChange={e => {
+                      setEditingPegawai({ ...editingPegawai, noHp: e.target.value });
+                      if (editError) setEditError('');
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   />
+                  {editingPegawai.noHp ? (
+                    <p className={`text-[10px] mt-1 font-mono ${isValidWhatsAppNumber(editingPegawai.noHp) ? 'text-emerald-700' : 'text-rose-600'}`}>
+                      {isValidWhatsAppNumber(editingPegawai.noHp)
+                        ? `✓ Format WA: ${normalizeWhatsAppNumber(editingPegawai.noHp)}`
+                        : 'Format belum valid (awalan 08... atau 628...)'}
+                    </p>
+                  ) : (
+                    <p className="text-[10px] mt-1 text-amber-700 font-medium">
+                      Belum ada No. HP — notifikasi WA untuk pegawai ini akan dilewati.
+                    </p>
+                  )}
+                  {editError && (
+                    <p className="text-[10px] mt-1 text-rose-600 font-semibold">{editError}</p>
+                  )}
                 </div>
 
                 <div>
