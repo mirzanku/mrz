@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Users, Calendar, AlertCircle, CheckCircle, Clock, Shield, Search, Eye } from 'lucide-react';
-import { isPendingStatus, isOfficiallySuspended } from '../utils/approvalUtils';
+import { isPendingStatus, isOfficiallySuspended, getSubordinateHierarchy } from '../utils/approvalUtils';
 
 interface BawahanProps {
   setSelectedPermohonanId: (id: string) => void;
@@ -12,11 +12,12 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
   const { currentUser, pegawaiList, permohonanList } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Determine who are the subordinates for the logged-in user
-  let mySubordinates = pegawaiList.filter(p => p.atasanLangsungId === currentUser.id);
+  // Determine recursive subordinates (direct + subordinates of direct subordinates, excluding self)
+  const hierarchy = getSubordinateHierarchy(currentUser.id, pegawaiList);
+  let mySubordinates = pegawaiList.filter(p => hierarchy.ids.includes(p.id));
 
   if (currentUser.role === 'KADILMILTI' || currentUser.role === 'ADMIN') {
-    // Kadilmilti and Admin oversee all court personnel
+    // Kadilmilti and Admin oversee all court personnel (excluding own account)
     mySubordinates = pegawaiList.filter(p => p.id !== currentUser.id);
   }
 
@@ -37,7 +38,7 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
             Dashboard Pemantauan Status Cuti Bawahan
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Pantau ketersediaan personel, jadwal cuti aktif, dan riwayat pengajuan bawahan di bawah kewenangan Anda.
+            Pantau ketersediaan personel, jadwal cuti aktif, dan riwayat pengajuan bawahan langsung maupun turunan struktur di bawah kewenangan Anda.
           </p>
         </div>
 
@@ -81,9 +82,22 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
                   <div className="w-10 h-10 rounded-full bg-[#023e8a] text-amber-300 font-black flex items-center justify-center text-sm shadow border border-[#012f6c]">
                     {sub.nama.charAt(0)}
                   </div>
-                  <span className="text-[10px] uppercase font-mono font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200">
-                    {sub.kategori}
-                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                    {hierarchy.depthById[sub.id] !== undefined && (
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                          hierarchy.depthById[sub.id] === 1
+                            ? 'bg-sky-50 text-sky-700 border-sky-200'
+                            : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                        }`}
+                      >
+                        {hierarchy.depthById[sub.id] === 1 ? 'Langsung' : `Tk. ${hierarchy.depthById[sub.id]}`}
+                      </span>
+                    )}
+                    <span className="text-[10px] uppercase font-mono font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200">
+                      {sub.kategori}
+                    </span>
+                  </div>
                 </div>
 
                 <h3 className="font-bold text-sm text-slate-900 mt-3">{sub.nama}</h3>

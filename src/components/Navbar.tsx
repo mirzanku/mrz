@@ -134,13 +134,23 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab, setSelectedPermoho
                   ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40 hover:bg-emerald-500/30'
                   : 'bg-sky-500/20 text-sky-200 border-sky-400/40 hover:bg-sky-500/30'
               }`}
-              title={dbStatus.isConnected ? "Terhubung ke Database MySQL phpMyAdmin" : "Mode Penyimpanan Lokal Aktif (Development Ready)"}
+              title={
+                dbStatus.isConnected
+                  ? (dbStatus.connectionType === 'SERVER_STORAGE'
+                      ? 'Terhubung ke Penyimpanan Persisten Server (Sinkron HP/PC)'
+                      : 'Terhubung ke Database MySQL phpMyAdmin')
+                  : 'Server belum terhubung — pengajuan baru memerlukan koneksi server aktif'
+              }
             >
               <Database className={`w-3.5 h-3.5 ${isDbSyncing ? 'animate-spin' : ''}`} />
               <span className="hidden md:inline font-mono">
                 {(() => {
                   const isProductionDomain = typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' && !window.location.hostname.includes('192.168.');
-                  return isDbSyncing ? 'Sinkronisasi...' : (dbStatus.isConnected ? 'Server Terhubung' : (isProductionDomain ? 'E-Cuti Dilmilti V' : 'Mode Lokal (Dev)'));
+                  if (isDbSyncing) return 'Sinkronisasi...';
+                  if (dbStatus.isConnected) {
+                    return dbStatus.connectionType === 'SERVER_STORAGE' ? 'Server Tersinkron' : 'Server Terhubung';
+                  }
+                  return isProductionDomain ? 'E-Cuti Dilmilti V' : 'Mode Lokal (Dev)';
                 })()}
               </span>
               <span className={`w-2 h-2 rounded-full ${dbStatus.isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-sky-400 animate-pulse'}`} />
@@ -152,7 +162,7 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab, setSelectedPermoho
                 <div className="p-3 bg-[#023e8a] text-white flex items-center justify-between border-b border-[#012f6c]">
                   <span className="font-bold text-sm flex items-center gap-2">
                     <Database className="w-4 h-4 text-white" />
-                    Status Database phpMyAdmin
+                    Status Koneksi & Sinkronisasi
                   </span>
                   <button 
                     onClick={() => testDatabaseConnection()}
@@ -173,9 +183,23 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab, setSelectedPermoho
                       <AlertCircle className="w-5 h-5 text-[#023e8a] shrink-0 mt-0.5" />
                     )}
                     <div className="text-xs leading-relaxed">
-                      <p className="font-bold">{dbStatus.isConnected ? 'Terhubung ke Database MySQL' : 'Status: ' + dbStatus.message}</p>
+                      <p className="font-bold">
+                        {dbStatus.isConnected
+                          ? (dbStatus.connectionType === 'SERVER_STORAGE'
+                              ? 'Penyimpanan Persisten Server Aktif'
+                              : 'Terhubung ke Database MySQL')
+                          : 'Status: ' + dbStatus.message}
+                      </p>
+                      {dbStatus.connectionType === 'SERVER_STORAGE' && (
+                        <p className="text-[11px] text-emerald-800 mt-0.5">
+                          Pengajuan cuti tersimpan permanen di server dan tersinkron otomatis lintas perangkat (HP/PC).
+                        </p>
+                      )}
                       {dbStatus.mysqlVersion && (
                         <p className="text-[11px] text-slate-600 mt-0.5">Versi MySQL: {dbStatus.mysqlVersion}</p>
+                      )}
+                      {typeof dbStatus.totalPermohonan === 'number' && dbStatus.isConnected && (
+                        <p className="text-[11px] text-slate-600 mt-0.5">Total berkas di server: {dbStatus.totalPermohonan} permohonan</p>
                       )}
                       {dbStatus.tables && (
                         <p className="text-[11px] text-slate-600">Tabel aktif: {dbStatus.tables.length} tabel ({dbStatus.tables.join(', ')})</p>

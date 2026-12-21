@@ -32,7 +32,9 @@ import {
   Clock,
   Plane,
   Stethoscope,
-  HeartPulse
+  HeartPulse,
+  Loader2,
+  AlertCircle
 } from 'lucide-react';
 
 interface FormProps {
@@ -62,6 +64,10 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
   const [noHpSelamaCuti, setNoHpSelamaCuti] = useState(currentUser.noHp || '');
   const [plhPegawaiId, setPlhPegawaiId] = useState<string>('');
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [savedBackendInfo, setSavedBackendInfo] = useState<string | null>(null);
+  const [savedNomorSurat, setSavedNomorSurat] = useState<string | null>(null);
 
   // Cancellation Modal State
   const [cancelModalItem, setCancelModalItem] = useState<PermohonanCuti | null>(null);
@@ -116,50 +122,78 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
   const atasanLangsung = pegawaiList.find(p => p.id === currentUser.atasanLangsungId);
   const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!alasanCuti || !tanggalMulai || !tanggalSelesai || !alamatSelamaCuti) {
-      alert('Mohon lengkapi seluruh isian formulir permohonan!');
+    if (isSubmitting) return;
+    setSubmitError(null);
+
+    if (!alasanCuti.trim() || !tanggalMulai || !tanggalSelesai || !alamatSelamaCuti.trim()) {
+      setSubmitError('Mohon lengkapi seluruh isian formulir permohonan yang wajib diisi.');
+      return;
+    }
+
+    if (jumlahHari <= 0) {
+      setSubmitError('Tanggal selesai harus sama dengan atau setelah tanggal mulai pada hari kerja.');
       return;
     }
 
     if (isOverQuota) {
       if (pendingAnnualLeaveDays > 0) {
-        alert(`Jumlah hari cuti yang diajukan (${jumlahHari} hari) melebihi sisa kuota cuti tahunan efektif Anda (${sisaQuota} hari) karena terdapat ${pendingAnnualLeaveDays} hari cuti tahunan yang sedang menunggu verifikasi/persetujuan!`);
+        setSubmitError(`Jumlah hari cuti yang diajukan (${jumlahHari} hari) melebihi sisa kuota cuti tahunan efektif Anda (${sisaQuota} hari) karena terdapat ${pendingAnnualLeaveDays} hari cuti tahunan yang sedang menunggu verifikasi/persetujuan.`);
       } else {
-        alert(`Jumlah hari cuti yang diajukan (${jumlahHari} hari) melebihi sisa kuota cuti tahunan Anda (${sisaQuota} hari)!`);
+        setSubmitError(`Jumlah hari cuti yang diajukan (${jumlahHari} hari) melebihi sisa kuota cuti tahunan Anda (${sisaQuota} hari).`);
       }
       return;
     }
 
     const selectedPlh = pegawaiList.find(p => p.id === plhPegawaiId);
 
-    submitPermohonan({
-      pegawaiId: currentUser.id,
-      namaPegawai: currentUser.nama,
-      nipNrp: currentUser.nipNrp,
-      pangkatGolongan: currentUser.pangkatGolongan,
-      jabatan: currentUser.jabatan,
-      unitBagian: currentUser.unitBagian,
-      jenisCuti,
-      alasanCuti,
-      tanggalMulai,
-      tanggalSelesai,
-      jumlahHari,
-      alamatSelamaCuti,
-      noHpSelamaCuti,
-      lokasiCuti,
-      kategoriCutiSakit: jenisCuti === 'CUTI_SAKIT' ? kategoriCutiSakit : undefined,
-      suratDokterNomor: jenisCuti === 'CUTI_SAKIT' ? suratDokterNomor : undefined,
-      suratDokterPenerbit: jenisCuti === 'CUTI_SAKIT' ? suratDokterPenerbit : undefined,
-      izinSementaraLuarNegeri: lokasiCuti === 'LUAR_NEGERI' ? izinSementaraLuarNegeri : undefined,
-      plhPegawaiId: selectedPlh?.id,
-      plhNama: selectedPlh?.nama,
-      plhNipNrp: selectedPlh?.nipNrp,
-      plhJabatan: selectedPlh?.jabatan
-    });
+    setIsSubmitting(true);
+    try {
+      const result = await submitPermohonan({
+        pegawaiId: currentUser.id,
+        namaPegawai: currentUser.nama,
+        nipNrp: currentUser.nipNrp,
+        pangkatGolongan: currentUser.pangkatGolongan,
+        jabatan: currentUser.jabatan,
+        unitBagian: currentUser.unitBagian,
+        jenisCuti,
+        alasanCuti: alasanCuti.trim(),
+        tanggalMulai,
+        tanggalSelesai,
+        jumlahHari,
+        alamatSelamaCuti: alamatSelamaCuti.trim(),
+        noHpSelamaCuti: noHpSelamaCuti.trim(),
+        lokasiCuti,
+        kategoriCutiSakit: jenisCuti === 'CUTI_SAKIT' ? kategoriCutiSakit : undefined,
+        suratDokterNomor: jenisCuti === 'CUTI_SAKIT' ? suratDokterNomor : undefined,
+        suratDokterPenerbit: jenisCuti === 'CUTI_SAKIT' ? suratDokterPenerbit : undefined,
+        izinSementaraLuarNegeri: lokasiCuti === 'LUAR_NEGERI' ? izinSementaraLuarNegeri : undefined,
+        plhPegawaiId: selectedPlh?.id,
+        plhNama: selectedPlh?.nama,
+        plhNipNrp: selectedPlh?.nipNrp,
+        plhJabatan: selectedPlh?.jabatan
+      });
 
-    setSubmittedSuccess(true);
+      if (!result.success) {
+        setSubmitError(result.message || 'Gagal menyimpan permohonan ke server. Silakan periksa koneksi internet dan coba lagi.');
+        return;
+      }
+
+      setSavedBackendInfo(
+        result.backend === 'MYSQL+SERVER_STORE'
+          ? 'Database MySQL & Server Persisten'
+          : result.backend === 'DIRECT_PHP'
+          ? 'Database Server PHP/MySQL'
+          : 'Penyimpanan Persisten Server'
+      );
+      setSavedNomorSurat(result.permohonan?.nomorSurat || nextNumberPreview);
+      setSubmittedSuccess(true);
+    } catch (err: any) {
+      setSubmitError('Terjadi kesalahan saat mengirim permohonan ke server: ' + (err?.message || 'Koneksi terputus.'));
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleConfirmCancel = () => {
@@ -232,33 +266,43 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
 
   if (submittedSuccess) {
     return (
-      <div className="bg-white p-8 rounded-2xl border border-slate-200 shadow-sm max-w-2xl mx-auto text-center space-y-4 my-8">
+      <div className="bg-white p-6 sm:p-8 rounded-2xl border border-slate-200 shadow-sm max-w-2xl mx-auto text-center space-y-4 my-8">
         <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
           <CheckCircle2 className="w-10 h-10" />
         </div>
-        <h2 className="text-xl font-bold text-slate-900">Permohonan Cuti Berhasil Terkirim!</h2>
+        <h2 className="text-xl font-bold text-slate-900">Permohonan Cuti Tersimpan di Server!</h2>
+        {savedNomorSurat && (
+          <div className="inline-flex items-center gap-1.5 bg-slate-100 text-slate-800 font-mono text-xs font-bold px-3 py-1 rounded-lg border border-slate-200">
+            <Hash className="w-3.5 h-3.5 text-[#023e8a]" />
+            <span>{savedNomorSurat}</span>
+          </div>
+        )}
         <p className="text-xs text-slate-600 leading-relaxed max-w-md mx-auto">
-          Formulir permohonan cuti Anda telah diteruskan ke Petugas Kepegawaian (HR Satker) untuk verifikasi awal dan selanjutnya diproses sesuai alur berjenjang hingga penetapan Keputusan Resmi.
+          Formulir permohonan cuti Anda telah berhasil disimpan ke <strong>{savedBackendInfo || 'server'}</strong> sehingga langsung tersinkron saat dibuka dari perangkat lain (HP/PC) dan diteruskan ke Petugas Kepegawaian (HR Satker).
         </p>
-        <div className="pt-4 flex items-center justify-center gap-3">
+        <div className="pt-4 flex flex-col sm:flex-row items-center justify-center gap-3">
           <button
             onClick={() => {
               setSubmittedSuccess(false);
+              setSubmitError(null);
+              setSavedBackendInfo(null);
+              setSavedNomorSurat(null);
               setAlasanCuti('');
               setTanggalMulai('');
               setTanggalSelesai('');
               setViewMode('FORM');
             }}
-            className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold hover:bg-slate-50"
+            className="w-full sm:w-auto px-4 py-2.5 border border-slate-300 rounded-xl text-xs font-semibold hover:bg-slate-50 cursor-pointer"
           >
             + Buat Pengajuan Lain
           </button>
           <button
             onClick={() => {
               setSubmittedSuccess(false);
+              setSubmitError(null);
               setViewMode('MY_LIST');
             }}
-            className="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs"
+            className="w-full sm:w-auto px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs cursor-pointer"
           >
             Lihat Daftar Pengajuan Saya ({myLeaves.length})
           </button>
@@ -701,25 +745,56 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
             </div>
           </div>
 
-          <div className="pt-4 flex justify-end gap-3">
+          {submitError && (
+            <div className="p-4 bg-rose-50 border border-rose-300 rounded-xl flex items-start gap-3 text-xs text-rose-900" role="alert">
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="flex-1 space-y-1">
+                <p className="font-bold text-rose-900">Pengajuan Belum Tersimpan ke Server</p>
+                <p className="leading-relaxed text-rose-800">{submitError}</p>
+                <p className="text-[11px] text-rose-700 font-medium">
+                  Isian formulir Anda tetap aman dan tidak terhapus. Silakan perbaiki atau tekan tombol kirim kembali setelah koneksi stabil.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubmitError(null)}
+                className="p-1 text-rose-500 hover:text-rose-800 rounded-lg hover:bg-rose-100 shrink-0 cursor-pointer"
+                aria-label="Tutup pesan error"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          <div className="pt-4 flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={() => setActiveTab('dashboard')}
-              className="px-4 py-2.5 border border-slate-300 text-slate-700 font-semibold rounded-xl text-xs hover:bg-slate-50 transition"
+              className="min-h-[42px] px-4 py-2.5 border border-slate-300 text-slate-700 font-semibold rounded-xl text-xs hover:bg-slate-50 transition disabled:opacity-50 cursor-pointer"
             >
               Batal
             </button>
             <button
               type="submit"
-              disabled={isOverQuota}
-              className={`px-6 py-2.5 font-bold rounded-xl text-xs transition shadow-lg flex items-center gap-2 ${
-                isOverQuota 
-                  ? 'bg-slate-300 text-slate-500 cursor-not-allowed' 
-                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+              disabled={isOverQuota || isSubmitting}
+              className={`min-h-[42px] px-6 py-2.5 font-bold rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-2 ${
+                isOverQuota || isSubmitting
+                  ? 'bg-slate-300 text-slate-600 cursor-not-allowed'
+                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
               }`}
             >
-              <Send className="w-4 h-4" />
-              Kirim Permohonan Cuti
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Menyimpan ke Server...</span>
+                </>
+              ) : (
+                <>
+                  <Send className="w-4 h-4" />
+                  <span>Kirim Permohonan Cuti</span>
+                </>
+              )}
             </button>
           </div>
 

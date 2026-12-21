@@ -81,9 +81,86 @@ export interface DbConnectionStatus {
   tables?: string[];
   totalPegawai?: number;
   totalPermohonan?: number;
-  connectionType?: 'DIRECT_PHP' | 'PROXY_PHP' | 'NODEJS_MYSQL' | 'OFFLINE';
+  connectionType?: 'DIRECT_PHP' | 'PROXY_PHP' | 'NODEJS_MYSQL' | 'SERVER_STORAGE' | 'OFFLINE';
   errorDetails?: string;
   timestamp?: string;
+}
+
+export interface SavePermohonanResult {
+  success: boolean;
+  message: string;
+  backend?: string;
+  permohonan?: PermohonanCuti;
+  savedAt?: string;
+}
+
+export interface FetchPermohonanResult {
+  success: boolean;
+  permohonan: PermohonanCuti[];
+  backend?: string;
+  message?: string;
+}
+
+async function safeFetchJson(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs: number = 4000
+): Promise<{ ok: boolean; status: number; data: any | null; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const text = await res.text();
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.startsWith('<') || trimmed.toLowerCase().includes('<!doctype')) {
+      return {
+        ok: false,
+        status: res.status,
+        data: null,
+        error: `Respons server tidak valid (HTTP ${res.status}, bukan JSON).`
+      };
+    }
+    try {
+      const data = JSON.parse(trimmed);
+      return { ok: res.ok, status: res.status, data };
+    } catch {
+      return {
+        ok: false,
+        status: res.status,
+        data: null,
+        error: `Gagal membaca respons JSON dari server (HTTP ${res.status}).`
+      };
+    }
+  } catch (err: any) {
+    const msg = err?.name === 'AbortError'
+      ? 'Koneksi ke server melewati batas waktu (timeout).'
+      : (err?.message || 'Koneksi ke server gagal.');
+    return { ok: false, status: 0, data: null, error: msg };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function shouldAttemptPhpUrl(url: string): boolean {
+  if (!url) return false;
+  if (url.startsWith('/') || url.startsWith('./') || url === 'api.php') return true;
+  if (typeof window === 'undefined') return false;
+  try {
+    const target = new URL(url, window.location.origin);
+    const current = window.location;
+    // Always allow same-origin PHP API or official production domain when on that domain
+    if (target.origin === current.origin) return true;
+    if (current.hostname === 'cuti.dilmilti-makassar.go.id' && target.hostname.endsWith('dilmilti-makassar.go.id')) {
+      return true;
+    }
+    // Avoid blocking mobile devices in preview/cloud against unreachable localhost/LAN IPs
+    if (['localhost', '127.0.0.1'].includes(target.hostname) && !['localhost', '127.0.0.1'].includes(current.hostname)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -273,13 +350,35 @@ export async function testDbConnection(customUrl?: string): Promise<DbConnection
     // ignore
   }
 
+  // 4. Try Persistent Server Storage Endpoint (/api/storage/status)
+  try {
+    const storageRes = await safeFetchJson('/api/storage/status', { method: 'GET' }, 3000);
+    if (storageRes.ok && storageRes.data?.success) {
+      const d = storageRes.data;
+      return {
+        isConnected: true,
+        connected: true,
+        message: d.mysqlConnected
+          ? 'Terhubung ke MySQL & Penyimpanan Persisten Server (Sinkron HP/PC).'
+          : 'Terhubung ke Penyimpanan Persisten Server (Sinkron HP/PC).',
+        database: d.mysqlConnected ? config.database : 'Server Persistent Store',
+        endpoint: '/api/storage/permohonan',
+        totalPermohonan: d.totalPermohonan ?? 0,
+        connectionType: 'SERVER_STORAGE',
+        timestamp: d.updatedAt || new Date().toISOString()
+      };
+    }
+  } catch {
+    // ignore
+  }
+
   const primaryTarget = customUrl || config.apiUrl;
   return {
     isConnected: false,
     connected: false,
-    message: 'Tidak dapat terhubung ke phpMyAdmin / MySQL di ' + primaryTarget,
+    message: 'Tidak dapat terhubung ke server database di ' + primaryTarget,
     endpoint: primaryTarget,
-    errorDetails: 'Pastikan file api.php ada di folder htdocs/cuti-dilmilti/ dan Apache/MySQL XAMPP sedang berjalan di localhost',
+    errorDetails: 'Server API tidak merespon. Pengajuan baru memerlukan koneksi server aktif agar tersinkron antara HP dan PC.',
     connectionType: 'OFFLINE',
     timestamp: new Date().toISOString()
   };
@@ -593,34 +692,234 @@ export async function deletePegawaiFromMySQL(id: string): Promise<boolean> {
 }
 
 /**
- * Sync single Permohonan Cuti to MySQL
+ * Save a single Permohonan Cuti strictly to persistent server storage (PHP/MySQL and/or Node.js server store).
+ * Never fakes success if POST fails.
  */
-export async function syncSinglePermohonanToMySQL(permohonan: PermohonanCuti): Promise<boolean> {
+export async function savePermohonanToServer(permohonan: PermohonanCuti): Promise<SavePermohonanResult> {
   const config = getDbSyncConfig();
-  if (!config.autoSync) return false;
+  const errors: string[] = [];
 
-  try {
-    await fetch(`${config.apiUrl}?action=save_permohonan${getDbQueryParams(config)}`, {
-      method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json',
-        ...getDbHeaders(config)
-      },
-      body: JSON.stringify({ action: 'save_permohonan', permohonan })
-    });
-    return true;
-  } catch {
-    try {
-      await fetch('/api/mysql/permohonan', {
+  // 1. Try configured PHP API if reachable from current host
+  if (shouldAttemptPhpUrl(config.apiUrl)) {
+    const phpUrl = `${config.apiUrl}?action=save_permohonan${getDbQueryParams(config)}`;
+    const phpRes = await safeFetchJson(
+      phpUrl,
+      {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(permohonan)
-      });
-      return true;
-    } catch {
-      return false;
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          ...getDbHeaders(config)
+        },
+        body: JSON.stringify({ action: 'save_permohonan', permohonan })
+      },
+      3000
+    );
+
+    if (phpRes.ok && (phpRes.data?.status === 'success' || phpRes.data?.success === true)) {
+      // Mirror to Node.js persistent store too when available so rich audit/approval fields are preserved
+      safeFetchJson(
+        '/api/storage/permohonan',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify({ permohonan })
+        },
+        3000
+      ).catch(() => {});
+
+      return {
+        success: true,
+        backend: 'DIRECT_PHP',
+        permohonan,
+        savedAt: new Date().toISOString(),
+        message: phpRes.data?.message || 'Permohonan berhasil disimpan ke database server PHP/MySQL.'
+      };
+    }
+
+    if (phpRes.error) {
+      errors.push(`PHP API: ${phpRes.error}`);
+    } else if (phpRes.data?.message) {
+      errors.push(`PHP API: ${phpRes.data.message}`);
     }
   }
+
+  // 2. Try Node.js Persistent Storage Endpoint (atomic JSON store + MySQL upsert when available)
+  const serverRes = await safeFetchJson(
+    '/api/storage/permohonan',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
+      body: JSON.stringify({ permohonan })
+    },
+    6000
+  );
+
+  if (serverRes.ok && serverRes.data?.success === true) {
+    return {
+      success: true,
+      backend: serverRes.data.backend || 'SERVER_STORE',
+      permohonan: serverRes.data.permohonan || permohonan,
+      savedAt: serverRes.data.savedAt || new Date().toISOString(),
+      message: serverRes.data.message || 'Permohonan berhasil disimpan ke server dan siap disinkronkan lintas perangkat.'
+    };
+  }
+
+  errors.push(
+    serverRes.data?.message ||
+    serverRes.error ||
+    `Server menolak permintaan (HTTP ${serverRes.status || 'tidak terjangkau'}).`
+  );
+
+  return {
+    success: false,
+    message: `Gagal menyimpan permohonan ke server. Data belum terkirim agar tidak hanya tersimpan di perangkat ini. Detail: ${errors.join(' | ')}`
+  };
+}
+
+/**
+ * Update an existing Permohonan Cuti on persistent server storage (status, approvals, audit trail, cancellations).
+ */
+export async function updatePermohonanOnServer(permohonan: PermohonanCuti): Promise<SavePermohonanResult> {
+  const config = getDbSyncConfig();
+  const errors: string[] = [];
+
+  const serverRes = await safeFetchJson(
+    '/api/storage/permohonan/update',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
+      body: JSON.stringify({ permohonan })
+    },
+    5000
+  );
+
+  if (serverRes.ok && serverRes.data?.success === true) {
+    // Also mirror basic status to PHP API when reachable on same host
+    if (shouldAttemptPhpUrl(config.apiUrl)) {
+      safeFetchJson(
+        `${config.apiUrl}?action=save_permohonan${getDbQueryParams(config)}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            ...getDbHeaders(config)
+          },
+          body: JSON.stringify({ action: 'save_permohonan', permohonan })
+        },
+        3000
+      ).catch(() => {});
+    }
+    return {
+      success: true,
+      backend: serverRes.data.backend || 'SERVER_STORE',
+      permohonan: serverRes.data.permohonan || permohonan,
+      savedAt: serverRes.data.savedAt || new Date().toISOString(),
+      message: serverRes.data.message || 'Pembaruan permohonan berhasil disimpan ke server.'
+    };
+  }
+
+  errors.push(serverRes.data?.message || serverRes.error || `HTTP ${serverRes.status || 0}`);
+
+  if (shouldAttemptPhpUrl(config.apiUrl)) {
+    const phpRes = await safeFetchJson(
+      `${config.apiUrl}?action=save_permohonan${getDbQueryParams(config)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          ...getDbHeaders(config)
+        },
+        body: JSON.stringify({ action: 'save_permohonan', permohonan })
+      },
+      3000
+    );
+    if (phpRes.ok && (phpRes.data?.status === 'success' || phpRes.data?.success === true)) {
+      return {
+        success: true,
+        backend: 'DIRECT_PHP',
+        permohonan,
+        savedAt: new Date().toISOString(),
+        message: 'Pembaruan permohonan berhasil disimpan ke server PHP/MySQL.'
+      };
+    }
+    if (phpRes.error) errors.push(`PHP API: ${phpRes.error}`);
+  }
+
+  return {
+    success: false,
+    message: `Gagal memperbarui data permohonan di server: ${errors.join(' | ')}`
+  };
+}
+
+/**
+ * Fetch authoritative Permohonan Cuti list from persistent server storage (HP -> Server -> PC sync).
+ */
+export async function fetchPermohonanFromServer(): Promise<FetchPermohonanResult> {
+  const config = getDbSyncConfig();
+
+  // 1. Prefer Node.js persistent server store (contains full rich records + merged MySQL rows)
+  const serverRes = await safeFetchJson(
+    '/api/storage/permohonan',
+    {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' },
+      cache: 'no-store'
+    },
+    5000
+  );
+
+  if (serverRes.ok && serverRes.data?.success === true && Array.isArray(serverRes.data?.permohonan)) {
+    return {
+      success: true,
+      permohonan: serverRes.data.permohonan as PermohonanCuti[],
+      backend: serverRes.data.backend || 'SERVER_STORE',
+      message: 'Daftar permohonan berhasil disinkronkan dari server.'
+    };
+  }
+
+  // 2. Fallback to configured PHP API get_all
+  if (shouldAttemptPhpUrl(config.apiUrl)) {
+    const phpRes = await safeFetchJson(
+      `${config.apiUrl}?action=get_all${getDbQueryParams(config)}`,
+      {
+        method: 'GET',
+        headers: { 'Accept': 'application/json', ...getDbHeaders(config) },
+        cache: 'no-store'
+      },
+      4000
+    );
+    if (phpRes.ok && phpRes.data?.status === 'success' && Array.isArray(phpRes.data?.data?.permohonan)) {
+      return {
+        success: true,
+        permohonan: phpRes.data.data.permohonan as PermohonanCuti[],
+        backend: 'DIRECT_PHP',
+        message: 'Daftar permohonan berhasil disinkronkan dari PHP/MySQL.'
+      };
+    }
+  }
+
+  return {
+    success: false,
+    permohonan: [],
+    message: serverRes.error || serverRes.data?.message || 'Gagal menyinkronkan daftar permohonan dari server.'
+  };
+}
+
+/**
+ * Sync single Permohonan Cuti to persistent server (strict boolean based on real POST response)
+ */
+export async function syncSinglePermohonanToMySQL(permohonan: PermohonanCuti): Promise<boolean> {
+  const res = await savePermohonanToServer(permohonan);
+  return res.success;
 }
 
 /**

@@ -46,7 +46,10 @@ import {
   pushDataToMySQL,
   syncSinglePegawaiToMySQL,
   deletePegawaiFromMySQL,
-  syncSinglePermohonanToMySQL,
+  savePermohonanToServer,
+  updatePermohonanOnServer,
+  fetchPermohonanFromServer,
+  SavePermohonanResult,
   syncPermohonanStatusToMySQL,
   syncPlhDelegationToMySQL,
   deletePlhDelegationFromMySQL,
@@ -105,7 +108,8 @@ interface AppContextType {
   isCurrentUserPlhAtasanLangsung: boolean;
   
   // Permohonan Cuti Workflow
-  submitPermohonan: (data: Omit<PermohonanCuti, 'id' | 'nomorSurat' | 'status' | 'tanggalPengajuan'>) => void;
+  submitPermohonan: (data: Omit<PermohonanCuti, 'id' | 'nomorSurat' | 'status' | 'tanggalPengajuan'>) => Promise<SavePermohonanResult>;
+  syncPermohonanFromServer: () => Promise<{ success: boolean; count: number; backend?: string; message: string }>;
   processPlhApproval: (permohonanId: string, disetujui: boolean, catatan: string) => void;
   processHrVerification: (permohonanId: string, keputusan: 'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK', catatan: string) => void;
   processAtasanLangsungApproval: (permohonanId: string, keputusan: 'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK', catatan: string) => void;
@@ -406,6 +410,76 @@ const enrichPlhDelegations = (rawPlh: any[], currentPegawaiList: Pegawai[]): Plh
   });
 };
 
+const mergeAuditTrailEntries = (a: AuditTrailEntry[] = [], b: AuditTrailEntry[] = []): AuditTrailEntry[] => {
+  const map = new Map<string, AuditTrailEntry>();
+  for (const entry of [...a, ...b]) {
+    if (!entry) continue;
+    const key = entry.id || `${entry.waktu || ''}|${entry.aksi || ''}|${entry.olehPegawaiId || ''}`;
+    if (!map.has(key)) map.set(key, entry);
+  }
+  return Array.from(map.values());
+};
+
+const getPermohonanStatusRank = (item: Partial<PermohonanCuti>): number => {
+  const s = String(item.status || '').toUpperCase();
+  if (s === 'DRAFT') return 0;
+  if (s === 'MENUNGGU_VERIFIKASI_HR') return 1;
+  if (s === 'MENUNGGU_ATASAN_LANGSUNG') return 2;
+  if (s === 'MENUNGGU_KADILMILTI') return 3;
+  if (['DISETUJUI', 'DISETUJUI_DENGAN_PERUBAHAN', 'DITANGGUHKAN', 'DITOLAK', 'DIBATALKAN'].includes(s)) {
+    return item.keputusanKadilmilti ? 5 : 4;
+  }
+  return 1;
+};
+
+const mergePermohonanLists = (
+  localList: PermohonanCuti[],
+  serverList: PermohonanCuti[]
+): PermohonanCuti[] => {
+  const map = new Map<string, PermohonanCuti>();
+  const addOrMerge = (item: PermohonanCuti) => {
+    if (!item || !item.id) return;
+    const existing = map.get(item.id);
+    if (!existing) {
+      map.set(item.id, item);
+      return;
+    }
+    const existingTime = Date.parse((existing as any).updatedAt || (existing as any).serverSavedAt || existing.tanggalPengajuan || '') || 0;
+    const incomingTime = Date.parse((item as any).updatedAt || (item as any).serverSavedAt || item.tanggalPengajuan || '') || 0;
+    const existingRank = getPermohonanStatusRank(existing);
+    const incomingRank = getPermohonanStatusRank(item);
+    const preferIncoming =
+      incomingTime > existingTime ||
+      (incomingTime === existingTime && incomingRank >= existingRank) ||
+      incomingRank > existingRank;
+
+    const merged: PermohonanCuti = {
+      ...(preferIncoming ? existing : item),
+      ...(preferIncoming ? item : existing),
+      verifikasiHr: item.verifikasiHr || existing.verifikasiHr,
+      persetujuanAtasanLangsung: item.persetujuanAtasanLangsung || existing.persetujuanAtasanLangsung,
+      keputusanKadilmilti: item.keputusanKadilmilti || existing.keputusanKadilmilti,
+      plhPersetujuan: item.plhPersetujuan || existing.plhPersetujuan,
+      metadataPenangguhan: item.metadataPenangguhan || existing.metadataPenangguhan,
+      rekomendasiBatalAtasan: item.rekomendasiBatalAtasan || existing.rekomendasiBatalAtasan,
+      pengajuanPembatalan: item.pengajuanPembatalan || existing.pengajuanPembatalan,
+      alasanBatal: item.alasanBatal || existing.alasanBatal,
+      auditTrail: mergeAuditTrailEntries(existing.auditTrail || [], item.auditTrail || [])
+    };
+    map.set(item.id, merged);
+  };
+
+  for (const l of localList) addOrMerge(l);
+  for (const s of serverList) addOrMerge(s);
+
+  return Array.from(map.values()).sort((a, b) => {
+    const ta = Date.parse(a.tanggalPengajuan || (a as any).serverSavedAt || '') || 0;
+    const tb = Date.parse(b.tanggalPengajuan || (b as any).serverSavedAt || '') || 0;
+    if (tb !== ta) return tb - ta;
+    return String(b.id || '').localeCompare(String(a.id || ''));
+  });
+};
+
 const safeJsonParse = <T,>(key: string, fallback: T): T => {
   try {
     const saved = localStorage.getItem(key);
@@ -528,6 +602,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [testDatabaseConnection]);
 
+  const lastServerSyncRef = React.useRef<number>(0);
+
+  const syncPermohonanFromServer = useCallback(async (force: boolean = false) => {
+    const now = Date.now();
+    if (!force && now - lastServerSyncRef.current < 2500) {
+      return { success: true, count: 0, message: 'Sinkronisasi dilewati (baru saja disinkronkan).' };
+    }
+    lastServerSyncRef.current = now;
+    try {
+      const result = await fetchPermohonanFromServer();
+      if (result.success) {
+        if (result.permohonan.length > 0) {
+          setPermohonanList(prev => {
+            const enriched = enrichPermohonanList(result.permohonan, pegawaiList, [], prev);
+            return mergePermohonanLists(prev, enriched);
+          });
+        }
+        return {
+          success: true,
+          count: result.permohonan.length,
+          backend: result.backend,
+          message: result.message || 'Data permohonan tersinkron dari server.'
+        };
+      }
+      return {
+        success: false,
+        count: 0,
+        message: result.message || 'Gagal menyinkronkan permohonan dari server.'
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        count: 0,
+        message: 'Gagal menyinkronkan permohonan dari server: ' + (err?.message || 'Error')
+      };
+    }
+  }, [pegawaiList]);
+
   const pullFromMySQLDatabase = useCallback(async () => {
     setIsDbSyncing(true);
     try {
@@ -549,7 +661,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
         if (result.permohonan && result.permohonan.length > 0) {
-          setPermohonanList(prev => enrichPermohonanList(result.permohonan!, activePegawaiList, result.logs || [], prev));
+          setPermohonanList(prev => {
+            const enriched = enrichPermohonanList(result.permohonan!, activePegawaiList, result.logs || [], prev);
+            return mergePermohonanLists(prev, enriched);
+          });
         }
         if (result.plh && result.plh.length > 0) {
           const enrichedPlh = enrichPlhDelegations(result.plh, activePegawaiList);
@@ -562,11 +677,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setInstansiConfig(result.instansi);
         }
       }
+
+      // Always pull from persistent server storage too (ensures HP -> Server -> PC sync)
+      const storageSync = await syncPermohonanFromServer(true);
+      if (result.success) return result;
+      if (storageSync.success) {
+        return {
+          success: true,
+          message: `Berhasil menyinkronkan ${storageSync.count} permohonan cuti dari penyimpanan server.`
+        };
+      }
       return result;
     } finally {
       setIsDbSyncing(false);
     }
-  }, []);
+  }, [pegawaiList, syncPermohonanFromServer]);
 
   const pushToMySQLDatabase = useCallback(async () => {
     setIsDbSyncing(true);
@@ -585,7 +710,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [pegawaiList, permohonanList, plhDelegations, numberingConfig, instansiConfig, activityLogs]);
 
-  // Initial connection check on app load - Auto connect & auto pull from phpMyAdmin
+  // Initial connection check on app load - Auto connect & auto pull from server / phpMyAdmin
   useEffect(() => {
     let isMounted = true;
     const autoBootstrapDb = async () => {
@@ -593,35 +718,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const status = await testDbConnection();
         if (isMounted) {
           setDbStatus(status);
-          if (status.isConnected) {
-            // Automatically pull live data from phpMyAdmin on start
-            const pullRes = await pullDataFromMySQL();
-            if (pullRes.success && isMounted) {
-              let activePegawaiList = pegawaiList;
-              if (pullRes.pegawai && pullRes.pegawai.length > 0) {
-                const processed = ensureDefaultCredentials(pullRes.pegawai);
-                activePegawaiList = processed;
-                setPegawaiList(processed);
-                try {
-                  const savedUserId = localStorage.getItem('dilmilti_current_user_id');
-                  if (savedUserId) {
-                    const found = processed.find(p => p.id === savedUserId);
-                    if (found) setCurrentUser(found);
-                  }
-                } catch (e) {
-                  // ignore
+        }
+
+        // Always pull latest permohonan from persistent server storage first (HP -> Server -> PC)
+        const serverSync = await fetchPermohonanFromServer();
+        if (serverSync.success && serverSync.permohonan.length > 0 && isMounted) {
+          setPermohonanList(prev => {
+            const enriched = enrichPermohonanList(serverSync.permohonan, pegawaiList, [], prev);
+            return mergePermohonanLists(prev, enriched);
+          });
+        }
+
+        if (isMounted && status.isConnected && status.connectionType !== 'SERVER_STORAGE') {
+          // Automatically pull full live data from phpMyAdmin/MySQL if connected
+          const pullRes = await pullDataFromMySQL();
+          if (pullRes.success && isMounted) {
+            let activePegawaiList = pegawaiList;
+            if (pullRes.pegawai && pullRes.pegawai.length > 0) {
+              const processed = ensureDefaultCredentials(pullRes.pegawai);
+              activePegawaiList = processed;
+              setPegawaiList(processed);
+              try {
+                const savedUserId = localStorage.getItem('dilmilti_current_user_id');
+                if (savedUserId) {
+                  const found = processed.find(p => p.id === savedUserId);
+                  if (found) setCurrentUser(found);
                 }
+              } catch {
+                // ignore
               }
-              if (pullRes.permohonan && pullRes.permohonan.length > 0) {
-                setPermohonanList(prev => enrichPermohonanList(pullRes.permohonan!, activePegawaiList, pullRes.logs || [], prev));
-              }
-              if (pullRes.plh && pullRes.plh.length > 0) {
-                const enrichedPlh = enrichPlhDelegations(pullRes.plh, activePegawaiList);
-                setPlhDelegations(enrichedPlh);
-              }
-              if (pullRes.numbering) setNumberingConfig(pullRes.numbering);
-              if (pullRes.instansi) setInstansiConfig(pullRes.instansi);
             }
+            if (pullRes.permohonan && pullRes.permohonan.length > 0) {
+              setPermohonanList(prev => {
+                const enriched = enrichPermohonanList(pullRes.permohonan!, activePegawaiList, pullRes.logs || [], prev);
+                return mergePermohonanLists(prev, enriched);
+              });
+            }
+            if (pullRes.plh && pullRes.plh.length > 0) {
+              const enrichedPlh = enrichPlhDelegations(pullRes.plh, activePegawaiList);
+              setPlhDelegations(enrichedPlh);
+            }
+            if (pullRes.numbering) setNumberingConfig(pullRes.numbering);
+            if (pullRes.instansi) setInstansiConfig(pullRes.instansi);
           }
         }
       } catch (err) {
@@ -635,6 +773,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isMounted = false;
     };
   }, []);
+
+  // Re-sync permohonan from server on login and when browser tab regains focus
+  useEffect(() => {
+    if (isLoggedIn) {
+      syncPermohonanFromServer(true).catch(() => {});
+    }
+  }, [isLoggedIn, currentUser.id, syncPermohonanFromServer]);
+
+  useEffect(() => {
+    const handleFocus = () => {
+      syncPermohonanFromServer(false).catch(() => {});
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncPermohonanFromServer(false).catch(() => {});
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [syncPermohonanFromServer]);
 
   // Migration/Reset Effect for Clean State requested by User
   useEffect(() => {
@@ -1109,14 +1271,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  // Submit Permohonan Cuti Baru oleh Pegawai
-  const submitPermohonan = (data: Omit<PermohonanCuti, 'id' | 'nomorSurat' | 'status' | 'tanggalPengajuan'>) => {
+  // Submit Permohonan Cuti Baru oleh Pegawai (WAJIB tersimpan ke server persisten terlebih dahulu)
+  const submitPermohonan = async (
+    data: Omit<PermohonanCuti, 'id' | 'nomorSurat' | 'status' | 'tanggalPengajuan'>
+  ): Promise<SavePermohonanResult> => {
     const nextCounter = numberingConfig.counterTerakhir + 1;
     const nomorSurat = generateNomorSurat(numberingConfig, nextCounter);
-    const newId = 'CUTI-2026-' + String(permohonanList.length + 1).padStart(3, '0');
-
-    // Auto-update counter in config
-    setNumberingConfig(prev => ({ ...prev, counterTerakhir: nextCounter }));
+    const currentYear = new Date().getFullYear();
+    const baseId = `CUTI-${currentYear}-${String(permohonanList.length + 1).padStart(3, '0')}`;
+    const hasCollision = permohonanList.some(p => p.id === baseId);
+    const newId = hasCollision
+      ? `CUTI-${currentYear}-${Date.now().toString().slice(-5)}${Math.floor(Math.random() * 90 + 10)}`
+      : baseId;
 
     const initialAudit = createAuditEntry(
       'Pengajuan Cuti Baru',
@@ -1136,12 +1302,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       auditTrail: [initialAudit]
     };
 
-    setPermohonanList(prev => [newPermohonan, ...prev]);
-    addLog('Pengajuan Cuti', `Permohonan baru ${newId} oleh ${data.namaPegawai}`);
-
-    if (dbSyncConfig.autoSync) {
-      syncSinglePermohonanToMySQL(newPermohonan).catch(() => {});
+    // CRITICAL: Must persist to server BEFORE updating state or showing success
+    const saveResult = await savePermohonanToServer(newPermohonan);
+    if (!saveResult.success) {
+      return saveResult;
     }
+
+    const persistedRecord = (saveResult.permohonan || newPermohonan) as PermohonanCuti;
+
+    // Auto-update counter in config only after server confirms save
+    setNumberingConfig(prev => ({ ...prev, counterTerakhir: Math.max(prev.counterTerakhir, nextCounter) }));
+    setPermohonanList(prev => mergePermohonanLists(prev, [persistedRecord]));
+    addLog('Pengajuan Cuti', `Permohonan baru ${persistedRecord.id} oleh ${data.namaPegawai} (tersimpan ke ${saveResult.backend || 'server'})`);
 
     // Notify HR / Petugas Cuti
     const hrUsers = pegawaiList.filter(p => isHrRole(p.role));
@@ -1149,9 +1321,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       sendNotification(
         hr.id,
         'Permohonan Cuti Baru Perlu Verifikasi',
-        `Permohonan cuti baru (${newId}) diajukan oleh ${data.namaPegawai}. Mohon lakukan verifikasi kelengkapan berkas.`,
+        `Permohonan cuti baru (${persistedRecord.id}) diajukan oleh ${data.namaPegawai}. Mohon lakukan verifikasi kelengkapan berkas.`,
         'WARNING',
-        newId,
+        persistedRecord.id,
         { event: 'PENGAJUAN_BARU_HR', targetTab: 'persetujuan' }
       );
     });
@@ -1160,9 +1332,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     sendNotification(
       data.pegawaiId,
       'Permohonan Cuti Berhasil Dikirim',
-      `Permohonan cuti Anda dengan No. Surat ${nomorSurat} telah dikirim dan menunggu verifikasi Petugas HR.`,
+      `Permohonan cuti Anda dengan No. Surat ${nomorSurat} telah tersimpan di server dan menunggu verifikasi Petugas HR.`,
       'INFO',
-      newId,
+      persistedRecord.id,
       { event: 'PENGAJUAN_BARU_HR', targetTab: 'dashboard' }
     );
 
@@ -1173,10 +1345,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         'Penunjukan Pelaksana Harian (Plh)',
         `Anda ditunjuk oleh ${data.namaPegawai} sebagai Pelaksana Harian (Plh) selama masa cuti ${data.tanggalMulai} s/d ${data.tanggalSelesai}.`,
         'WARNING',
-        newId,
+        persistedRecord.id,
         { event: 'KONFIRMASI_PLH', targetTab: 'persetujuan' }
       );
     }
+
+    return {
+      ...saveResult,
+      permohonan: persistedRecord
+    };
   };
 
   // Process 0: Persetujuan Pelaksana Harian (Plh)
@@ -1198,16 +1375,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'Tidak mengubah kuota cuti'
     );
 
-    setPermohonanList(prev => prev.map(p => {
-      if (p.id === permohonanId) {
-        return {
-          ...p,
-          plhPersetujuan,
-          auditTrail: [...(p.auditTrail || []), audit]
-        };
-      }
-      return p;
-    }));
+    const updatedRecord: PermohonanCuti = {
+      ...permohonan,
+      plhPersetujuan,
+      auditTrail: [...(permohonan.auditTrail || []), audit]
+    };
+    setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+    updatePermohonanOnServer(updatedRecord).catch(() => {});
 
     addLog('Persetujuan Plh', `Pelaksana Harian (${currentUser.nama}) ${disetujui ? 'MENERIMA' : 'MENOLAK'} penunjukan Plh untuk permohonan ${permohonanId}`);
 
@@ -1280,19 +1454,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : 'Tidak mengubah kuota cuti'
     );
 
-    setPermohonanList(prev => prev.map(p => {
-      if (p.id === permohonanId) {
-        return {
-          ...p,
-          status: nextStatus,
-          verifikasiHr: hrApproval,
-          kuotaSudahDipotong: shouldRestore ? false : p.kuotaSudahDipotong,
-          metadataPenangguhan: nextMeta,
-          auditTrail: [...(p.auditTrail || []), audit]
-        };
-      }
-      return p;
-    }));
+    const updatedRecord: PermohonanCuti = {
+      ...permohonan,
+      status: nextStatus,
+      verifikasiHr: hrApproval,
+      kuotaSudahDipotong: shouldRestore ? false : permohonan.kuotaSudahDipotong,
+      metadataPenangguhan: nextMeta,
+      auditTrail: [...(permohonan.auditTrail || []), audit]
+    };
+    setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+    updatePermohonanOnServer(updatedRecord).catch(() => {});
 
     if (dbSyncConfig.autoSync) {
       syncPermohonanStatusToMySQL({
@@ -1391,18 +1562,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       keputusan === 'TANGGUHKAN' ? 'Hak cuti tetap utuh (menunggu keputusan final Kadilmilti)' : 'Belum memotong kuota cuti'
     );
 
-    setPermohonanList(prev => prev.map(p => {
-      if (p.id === permohonanId) {
-        return {
-          ...p,
-          status: nextStatus,
-          persetujuanAtasanLangsung: atasanApproval,
-          metadataPenangguhan: nextMeta,
-          auditTrail: [...(p.auditTrail || []), audit]
-        };
-      }
-      return p;
-    }));
+    const updatedRecord: PermohonanCuti = {
+      ...permohonan,
+      status: nextStatus,
+      persetujuanAtasanLangsung: atasanApproval,
+      metadataPenangguhan: nextMeta,
+      auditTrail: [...(permohonan.auditTrail || []), audit]
+    };
+    setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+    updatePermohonanOnServer(updatedRecord).catch(() => {});
 
     if (dbSyncConfig.autoSync) {
       syncPermohonanStatusToMySQL({
@@ -1519,19 +1687,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // Update Permohonan
-    setPermohonanList(prev => prev.map(p => {
-      if (p.id === permohonanId) {
-        return {
-          ...p,
-          status: nextStatus,
-          keputusanKadilmilti: kadilmiltiApproval,
-          kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
-          metadataPenangguhan: nextMeta,
-          auditTrail: [...(p.auditTrail || []), audit]
-        };
-      }
-      return p;
-    }));
+    const updatedRecord: PermohonanCuti = {
+      ...permohonan,
+      status: nextStatus,
+      keputusanKadilmilti: kadilmiltiApproval,
+      kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
+      metadataPenangguhan: nextMeta,
+      auditTrail: [...(permohonan.auditTrail || []), audit]
+    };
+    setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+    updatePermohonanOnServer(updatedRecord).catch(() => {});
 
     if (dbSyncConfig.autoSync) {
       syncPermohonanStatusToMySQL({
@@ -1596,18 +1761,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       wasDeducted ? `Hak cuti dikembalikan +${permohonan.jumlahHari} hari` : 'Hak cuti tetap utuh (tidak terpotong)'
     );
 
-    setPermohonanList(prev => prev.map(p => {
-      if (p.id === permohonanId) {
-        return {
-          ...p,
-          status: 'DIBATALKAN' as StatusPengajuan,
-          alasanBatal: cleanReason,
-          kuotaSudahDipotong: false,
-          auditTrail: [...(p.auditTrail || []), audit]
-        };
-      }
-      return p;
-    }));
+    const updatedRecord: PermohonanCuti = {
+      ...permohonan,
+      status: 'DIBATALKAN' as StatusPengajuan,
+      alasanBatal: cleanReason,
+      kuotaSudahDipotong: false,
+      auditTrail: [...(permohonan.auditTrail || []), audit]
+    };
+    setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+    updatePermohonanOnServer(updatedRecord).catch(() => {});
 
     if (dbSyncConfig.autoSync) {
       syncPermohonanStatusToMySQL({
@@ -1686,11 +1848,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'Menunggu persetujuan berjenjang sebelum penyesuaian kuota'
     );
 
-    setPermohonanList(prev => prev.map(p => (
-      p.id === permohonanId
-        ? { ...p, pengajuanPembatalan: reqObj, auditTrail: [...(p.auditTrail || []), audit] }
-        : p
-    )));
+    const updatedRecord: PermohonanCuti = {
+      ...permohonan,
+      pengajuanPembatalan: reqObj,
+      auditTrail: [...(permohonan.auditTrail || []), audit]
+    };
+    setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+    updatePermohonanOnServer(updatedRecord).catch(() => {});
 
     addLog('Usulan Pembatalan/Penangguhan', `${currentUser.nama} mengajukan ${jenis} untuk ${permohonanId}. Alasan: ${cleanReason}`);
 
@@ -1758,15 +1922,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         disetujui ? 'Diteruskan ke tahap berikutnya' : 'Cuti tetap berlaku, kuota tidak berubah'
       );
 
-      setPermohonanList(prev => prev.map(p => (
-        p.id === permohonanId
-          ? {
-              ...p,
-              pengajuanPembatalan: { ...req, tahap: nextTahap, verifikasiHr: approval },
-              auditTrail: [...(p.auditTrail || []), audit]
-            }
-          : p
-      )));
+      const updatedRecord: PermohonanCuti = {
+        ...permohonan,
+        pengajuanPembatalan: { ...req, tahap: nextTahap, verifikasiHr: approval },
+        auditTrail: [...(permohonan.auditTrail || []), audit]
+      };
+      setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+      updatePermohonanOnServer(updatedRecord).catch(() => {});
 
       if (disetujui) {
         const nextReceiverId = isDirectToKadilmilti
@@ -1822,15 +1984,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         disetujui ? 'Diteruskan ke Kadilmilti untuk pengesahan final' : 'Cuti tetap berlaku, kuota tidak berubah'
       );
 
-      setPermohonanList(prev => prev.map(p => (
-        p.id === permohonanId
-          ? {
-              ...p,
-              pengajuanPembatalan: { ...req, tahap: nextTahap, rekomendasiAtasan: approval },
-              auditTrail: [...(p.auditTrail || []), audit]
-            }
-          : p
-      )));
+      const updatedRecord: PermohonanCuti = {
+        ...permohonan,
+        pengajuanPembatalan: { ...req, tahap: nextTahap, rekomendasiAtasan: approval },
+        auditTrail: [...(permohonan.auditTrail || []), audit]
+      };
+      setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+      updatePermohonanOnServer(updatedRecord).catch(() => {});
 
       if (disetujui) {
         const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI');
@@ -1904,20 +2064,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dampakKuota
       );
 
-      setPermohonanList(prev => prev.map(p => (
-        p.id === permohonanId
-          ? {
-              ...p,
-              status: finalStatus,
-              alasanBatal: disetujui && targetStatus === 'DIBATALKAN' ? cleanReason : p.alasanBatal,
-              kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
-              metadataPenangguhan: nextMeta,
-              keputusanKadilmilti: disetujui && targetStatus === 'DITANGGUHKAN' ? approval : p.keputusanKadilmilti,
-              pengajuanPembatalan: { ...req, tahap: disetujui ? 'DISETUJUI' : 'DITOLAK', keputusanKadilmilti: approval },
-              auditTrail: [...(p.auditTrail || []), audit]
-            }
-          : p
-      )));
+      const updatedRecord: PermohonanCuti = {
+        ...permohonan,
+        status: finalStatus,
+        alasanBatal: disetujui && targetStatus === 'DIBATALKAN' ? cleanReason : permohonan.alasanBatal,
+        kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
+        metadataPenangguhan: nextMeta,
+        keputusanKadilmilti: disetujui && targetStatus === 'DITANGGUHKAN' ? approval : permohonan.keputusanKadilmilti,
+        pengajuanPembatalan: { ...req, tahap: disetujui ? 'DISETUJUI' : 'DITOLAK', keputusanKadilmilti: approval },
+        auditTrail: [...(permohonan.auditTrail || []), audit]
+      };
+      setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+      updatePermohonanOnServer(updatedRecord).catch(() => {});
 
       if (dbSyncConfig.autoSync && disetujui) {
         syncPermohonanStatusToMySQL({
@@ -1998,17 +2156,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dampakKuota
     );
 
-    setPermohonanList(prev => prev.map(p => (
-      p.id === permohonanId
-        ? {
-            ...p,
-            status: nextStatus,
-            alasanBatal: mode === 'BATALKAN' ? `[HR] ${cleanReason}` : p.alasanBatal,
-            kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
-            auditTrail: [...(p.auditTrail || []), audit]
-          }
-        : p
-    )));
+    const updatedRecord: PermohonanCuti = {
+      ...permohonan,
+      status: nextStatus,
+      alasanBatal: mode === 'BATALKAN' ? `[HR] ${cleanReason}` : permohonan.alasanBatal,
+      kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
+      auditTrail: [...(permohonan.auditTrail || []), audit]
+    };
+    setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+    updatePermohonanOnServer(updatedRecord).catch(() => {});
 
     if (dbSyncConfig.autoSync && mode === 'BATALKAN') {
       syncPermohonanStatusToMySQL({
@@ -2080,23 +2236,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'Diteruskan ke Kadilmilti untuk keputusan akhir (kuota tetap utuh)'
     );
 
-    setPermohonanList(prev => prev.map(p => (
-      p.id === permohonanId
-        ? {
-            ...p,
-            status: 'MENUNGGU_KADILMILTI',
-            persetujuanAtasanLangsung: approvalRecord,
-            rekomendasiBatalAtasan: {
-              olehPegawaiId: currentUser.id,
-              namaPegawai: currentUser.nama,
-              jabatan: currentUser.jabatan,
-              alasan: cleanReason,
-              tanggalAction: actionTime
-            },
-            auditTrail: [...(p.auditTrail || []), audit]
-          }
-        : p
-    )));
+    const updatedRecord: PermohonanCuti = {
+      ...permohonan,
+      status: 'MENUNGGU_KADILMILTI',
+      persetujuanAtasanLangsung: approvalRecord,
+      rekomendasiBatalAtasan: {
+        olehPegawaiId: currentUser.id,
+        namaPegawai: currentUser.nama,
+        jabatan: currentUser.jabatan,
+        alasan: cleanReason,
+        tanggalAction: actionTime
+      },
+      auditTrail: [...(permohonan.auditTrail || []), audit]
+    };
+    setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+    updatePermohonanOnServer(updatedRecord).catch(() => {});
 
     addLog('Rekomendasi Pembatalan Atasan', `${currentUser.nama} merekomendasikan pembatalan untuk ${permohonanId}. Alasan: ${cleanReason}`);
 
@@ -2180,22 +2334,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dampakKuota
     );
 
-    setPermohonanList(prev => prev.map(p => (
-      p.id === permohonanId
-        ? {
-            ...p,
-            status: hasil,
-            alasanBatal: hasil === 'DIBATALKAN' ? `[PENCABUTAN RESMI] ${cleanReason}` : p.alasanBatal,
-            kuotaSudahDipotong: false,
-            keputusanKadilmilti: kadilmiltiApproval,
-            metadataPenangguhan: nextMeta,
-            pengajuanPembatalan: p.pengajuanPembatalan && hasActiveCancellationRequest(p)
-              ? { ...p.pengajuanPembatalan, tahap: 'DISETUJUI', keputusanKadilmilti: kadilmiltiApproval }
-              : p.pengajuanPembatalan,
-            auditTrail: [...(p.auditTrail || []), audit]
-          }
-        : p
-    )));
+    const updatedRecord: PermohonanCuti = {
+      ...permohonan,
+      status: hasil,
+      alasanBatal: hasil === 'DIBATALKAN' ? `[PENCABUTAN RESMI] ${cleanReason}` : permohonan.alasanBatal,
+      kuotaSudahDipotong: false,
+      keputusanKadilmilti: kadilmiltiApproval,
+      metadataPenangguhan: nextMeta,
+      pengajuanPembatalan: permohonan.pengajuanPembatalan && hasActiveCancellationRequest(permohonan)
+        ? { ...permohonan.pengajuanPembatalan, tahap: 'DISETUJUI', keputusanKadilmilti: kadilmiltiApproval }
+        : permohonan.pengajuanPembatalan,
+      auditTrail: [...(permohonan.auditTrail || []), audit]
+    };
+    setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+    updatePermohonanOnServer(updatedRecord).catch(() => {});
 
     if (dbSyncConfig.autoSync) {
       syncPermohonanStatusToMySQL({
@@ -2407,6 +2559,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isCurrentUserPlhWakadilmilti,
       isCurrentUserPlhAtasanLangsung,
       submitPermohonan,
+      syncPermohonanFromServer,
       processPlhApproval,
       processHrVerification,
       processAtasanLangsungApproval,

@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import mysql from 'mysql2/promise';
 import { createServer as createViteServer } from 'vite';
@@ -10,8 +11,8 @@ async function startServer() {
   // Trust proxy for reverse proxy (nginx / Apache) headers (X-Forwarded-Host, X-Forwarded-Proto)
   app.set('trust proxy', true);
 
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: true }));
+  app.use(express.json({ limit: '5mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
   // CORS Middleware with whitelist for production domains & local development
   const allowedOrigins = [
@@ -23,20 +24,406 @@ async function startServer() {
     'http://127.0.0.1:3002'
   ];
 
+  const isAllowedOrigin = (origin?: string): boolean => {
+    if (!origin) return false;
+    if (allowedOrigins.includes(origin)) return true;
+    try {
+      const parsed = new URL(origin);
+      const host = parsed.hostname.toLowerCase();
+      return (
+        host.endsWith('.dilmilti-makassar.go.id') ||
+        host.endsWith('.run.app') ||
+        host === 'localhost' ||
+        host === '127.0.0.1'
+      );
+    } catch {
+      return false;
+    }
+  };
+
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && (allowedOrigins.includes(origin) || origin.endsWith('.dilmilti-makassar.go.id'))) {
+    if (origin && isAllowedOrigin(origin)) {
       res.header('Access-Control-Allow-Origin', origin);
-    } else {
-      res.header('Access-Control-Allow-Origin', '*');
+      res.header('Access-Control-Allow-Credentials', 'true');
+      res.header('Vary', 'Origin');
     }
     res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Db-Host, X-Db-Port, X-Db-User, X-Db-Pass, X-Db-Name');
-    res.header('Access-Control-Allow-Credentials', 'true');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(200);
     }
     next();
+  });
+
+  // Persistent Server JSON Store (atomic writes to prevent corruption across HP/PC requests)
+  const STORE_DIR = path.resolve(process.cwd(), 'data');
+  const STORE_FILE = path.resolve(STORE_DIR, 'ecuti-store.json');
+
+  interface ServerStoreData {
+    version: number;
+    updatedAt: string;
+    permohonan: any[];
+  }
+
+  const ensureStoreDir = () => {
+    if (!fs.existsSync(STORE_DIR)) {
+      fs.mkdirSync(STORE_DIR, { recursive: true });
+    }
+  };
+
+  const readServerStore = (): ServerStoreData => {
+    try {
+      ensureStoreDir();
+      if (!fs.existsSync(STORE_FILE)) {
+        return { version: 1, updatedAt: new Date().toISOString(), permohonan: [] };
+      }
+      const raw = fs.readFileSync(STORE_FILE, 'utf-8');
+      const parsed = JSON.parse(raw);
+      return {
+        version: 1,
+        updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+        permohonan: Array.isArray(parsed?.permohonan) ? parsed.permohonan : []
+      };
+    } catch (err) {
+      console.error('Failed reading server store:', err);
+      return { version: 1, updatedAt: new Date().toISOString(), permohonan: [] };
+    }
+  };
+
+  const writeServerStore = (data: ServerStoreData) => {
+    ensureStoreDir();
+    const tmpFile = path.resolve(STORE_DIR, `.ecuti-store.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
+    if (!tmpFile.startsWith(STORE_DIR + path.sep) || !STORE_FILE.startsWith(STORE_DIR + path.sep)) {
+      throw new Error('Invalid store file path.');
+    }
+    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, STORE_FILE);
+  };
+
+  const mergeAuditTrails = (a: any[] = [], b: any[] = []): any[] => {
+    const map = new Map<string, any>();
+    for (const entry of [...a, ...b]) {
+      if (!entry || typeof entry !== 'object') continue;
+      const key = entry.id || `${entry.waktu || ''}|${entry.aksi || ''}|${entry.olehPegawaiId || ''}`;
+      if (!map.has(key)) map.set(key, entry);
+    }
+    return Array.from(map.values());
+  };
+
+  const getStatusRank = (item: any): number => {
+    const status = String(item?.status || '').toUpperCase();
+    if (status === 'DRAFT') return 0;
+    if (status === 'MENUNGGU_VERIFIKASI_HR') return 1;
+    if (status === 'MENUNGGU_ATASAN_LANGSUNG') return 2;
+    if (status === 'MENUNGGU_KADILMILTI') return 3;
+    if (['DISETUJUI', 'DISETUJUI_DENGAN_PERUBAHAN', 'DITANGGUHKAN', 'DITOLAK', 'DIBATALKAN'].includes(status)) {
+      return item?.keputusanKadilmilti ? 5 : 4;
+    }
+    return 1;
+  };
+
+  const mergePermohonanRecord = (existing: any, incoming: any): any => {
+    if (!existing) return incoming;
+    if (!incoming) return existing;
+    const existingTime = Date.parse(existing.updatedAt || existing.serverSavedAt || existing.tanggalPengajuan || '') || 0;
+    const incomingTime = Date.parse(incoming.updatedAt || incoming.serverSavedAt || incoming.tanggalPengajuan || '') || 0;
+    const existingRank = getStatusRank(existing);
+    const incomingRank = getStatusRank(incoming);
+
+    const preferIncoming = incomingTime > existingTime || (incomingTime === existingTime && incomingRank >= existingRank) || incomingRank > existingRank;
+    const base = preferIncoming ? { ...existing, ...incoming } : { ...incoming, ...existing };
+
+    // Always preserve richest nested approval/metadata fields
+    base.verifikasiHr = incoming.verifikasiHr || existing.verifikasiHr;
+    base.persetujuanAtasanLangsung = incoming.persetujuanAtasanLangsung || existing.persetujuanAtasanLangsung;
+    base.keputusanKadilmilti = incoming.keputusanKadilmilti || existing.keputusanKadilmilti;
+    base.plhPersetujuan = incoming.plhPersetujuan || existing.plhPersetujuan;
+    base.metadataPenangguhan = incoming.metadataPenangguhan || existing.metadataPenangguhan;
+    base.rekomendasiBatalAtasan = incoming.rekomendasiBatalAtasan || existing.rekomendasiBatalAtasan;
+    base.pengajuanPembatalan = incoming.pengajuanPembatalan || existing.pengajuanPembatalan;
+    base.alasanBatal = incoming.alasanBatal || existing.alasanBatal;
+    base.auditTrail = mergeAuditTrails(
+      Array.isArray(existing.auditTrail) ? existing.auditTrail : [],
+      Array.isArray(incoming.auditTrail) ? incoming.auditTrail : []
+    );
+    return base;
+  };
+
+  const mergePermohonanCollections = (first: any[], second: any[]): any[] => {
+    const map = new Map<string, any>();
+    for (const item of [...first, ...second]) {
+      if (!item || !item.id) continue;
+      const id = String(item.id);
+      if (map.has(id)) {
+        map.set(id, mergePermohonanRecord(map.get(id), item));
+      } else {
+        map.set(id, item);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      const ta = Date.parse(a.tanggalPengajuan || a.serverSavedAt || '') || 0;
+      const tb = Date.parse(b.tanggalPengajuan || b.serverSavedAt || '') || 0;
+      if (tb !== ta) return tb - ta;
+      return String(b.id || '').localeCompare(String(a.id || ''));
+    });
+  };
+
+  const getMysqlConfig = () => ({
+    host: process.env.DB_HOST || process.env.MYSQL_HOST || '127.0.0.1',
+    port: Number(process.env.DB_PORT) || Number(process.env.MYSQL_PORT) || 3306,
+    user: process.env.DB_USER || process.env.MYSQL_USER || 'root',
+    password: process.env.DB_PASSWORD || process.env.MYSQL_PASSWORD || '',
+    database: process.env.DB_NAME || process.env.MYSQL_DATABASE || 'db_cuti_dilmilti5',
+    connectTimeout: 2500
+  });
+
+  const tryReadMysqlPermohonan = async (): Promise<{ connected: boolean; rows: any[] }> => {
+    let conn;
+    try {
+      conn = await mysql.createConnection(getMysqlConfig());
+      const [permohonanRows]: any = await conn.query('SELECT * FROM permohonan_cuti ORDER BY tanggal_pengajuan DESC');
+      await conn.end();
+      const rows = (permohonanRows || []).map((c: any) => ({
+        id: c.id,
+        nomorSurat: c.nomor_surat,
+        pegawaiId: c.pegawai_id,
+        namaPegawai: c.nama_pegawai || '',
+        jenisCuti: c.jenis_cuti,
+        alasanCuti: c.alasan_cuti,
+        tanggalMulai: String(c.tanggal_mulai).slice(0, 10),
+        tanggalSelesai: String(c.tanggal_selesai).slice(0, 10),
+        jumlahHari: c.jumlah_hari,
+        alamatSelamaCuti: c.alamat_selama_cuti,
+        noHpSelamaCuti: c.no_hp_selama_cuti,
+        plhPegawaiId: c.plh_pegawai_id,
+        status: c.status,
+        tanggalPengajuan: String(c.tanggal_pengajuan).slice(0, 10),
+        catatanVerifikasiHr: c.catatan_verifikasi_hr || undefined,
+        tglVerifikasiHr: c.tgl_verifikasi_hr || undefined,
+        catatanAtasanLangsung: c.catatan_atasan_langsung || undefined,
+        tglApprovalAtasanLangsung: c.tgl_approval_atasan_langsung || undefined,
+        catatanKadilmilti: c.catatan_kadilmilti || undefined,
+        tglKeputusanKadilmilti: c.tgl_keputusan_kadilmilti || undefined
+      }));
+      return { connected: true, rows };
+    } catch {
+      if (conn) await conn.end().catch(() => {});
+      return { connected: false, rows: [] };
+    }
+  };
+
+  const tryUpsertMysqlPermohonan = async (c: any): Promise<boolean> => {
+    let conn;
+    try {
+      conn = await mysql.createConnection(getMysqlConfig());
+      await conn.query(`
+        INSERT INTO permohonan_cuti
+        (id, nomor_surat, pegawai_id, jenis_cuti, alasan_cuti, tanggal_mulai, tanggal_selesai, jumlah_hari, alamat_selama_cuti, no_hp_selama_cuti, plh_pegawai_id, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+        nomor_surat=VALUES(nomor_surat), pegawai_id=VALUES(pegawai_id), jenis_cuti=VALUES(jenis_cuti), alasan_cuti=VALUES(alasan_cuti),
+        tanggal_mulai=VALUES(tanggal_mulai), tanggal_selesai=VALUES(tanggal_selesai), jumlah_hari=VALUES(jumlah_hari),
+        alamat_selama_cuti=VALUES(alamat_selama_cuti), no_hp_selama_cuti=VALUES(no_hp_selama_cuti), plh_pegawai_id=VALUES(plh_pegawai_id), status=VALUES(status)
+      `, [
+        String(c.id),
+        String(c.nomorSurat || ('CUTI/' + c.id)),
+        String(c.pegawaiId),
+        String(c.jenisCuti),
+        String(c.alasanCuti || ''),
+        String(c.tanggalMulai),
+        String(c.tanggalSelesai),
+        Number(c.jumlahHari) || 1,
+        String(c.alamatSelamaCuti || ''),
+        String(c.noHpSelamaCuti || ''),
+        c.plhPegawaiId ? String(c.plhPegawaiId) : null,
+        String(c.status || 'MENUNGGU_VERIFIKASI_HR')
+      ]);
+      await conn.end();
+      return true;
+    } catch {
+      if (conn) await conn.end().catch(() => {});
+      return false;
+    }
+  };
+
+  const validatePermohonanPayload = (body: any): { valid: boolean; message?: string } => {
+    if (!body || typeof body !== 'object') {
+      return { valid: false, message: 'Payload permohonan tidak valid.' };
+    }
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    const pegawaiId = typeof body.pegawaiId === 'string' ? body.pegawaiId.trim() : '';
+    const jenisCuti = typeof body.jenisCuti === 'string' ? body.jenisCuti.trim() : '';
+    const tanggalMulai = typeof body.tanggalMulai === 'string' ? body.tanggalMulai.trim() : '';
+    const tanggalSelesai = typeof body.tanggalSelesai === 'string' ? body.tanggalSelesai.trim() : '';
+
+    if (!id || id.length > 80) return { valid: false, message: 'ID permohonan wajib diisi dan valid.' };
+    if (!pegawaiId || pegawaiId.length > 80) return { valid: false, message: 'ID pegawai pemohon wajib diisi.' };
+    if (!jenisCuti || jenisCuti.length > 80) return { valid: false, message: 'Jenis cuti wajib diisi.' };
+    if (!/^\d{4}-\d{2}-\d{2}/.test(tanggalMulai)) return { valid: false, message: 'Tanggal mulai cuti tidak valid.' };
+    if (!/^\d{4}-\d{2}-\d{2}/.test(tanggalSelesai)) return { valid: false, message: 'Tanggal selesai cuti tidak valid.' };
+    return { valid: true };
+  };
+
+  // Persistent Storage Status Endpoint
+  app.get('/api/storage/status', async (_req, res) => {
+    try {
+      const store = readServerStore();
+      const mysqlState = await tryReadMysqlPermohonan();
+      const merged = mysqlState.connected
+        ? mergePermohonanCollections(store.permohonan, mysqlState.rows)
+        : store.permohonan;
+      const backend = mysqlState.connected ? 'MYSQL+SERVER_STORE' : 'SERVER_STORE';
+      return res.json({
+        success: true,
+        backend,
+        mysqlConnected: mysqlState.connected,
+        totalPermohonan: merged.length,
+        updatedAt: store.updatedAt
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal memeriksa penyimpanan persisten server: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  // Persistent Storage Read Endpoint (merges MySQL when available + atomic server store)
+  app.get('/api/storage/permohonan', async (_req, res) => {
+    try {
+      const store = readServerStore();
+      const mysqlState = await tryReadMysqlPermohonan();
+      const permohonan = mysqlState.connected
+        ? mergePermohonanCollections(store.permohonan, mysqlState.rows)
+        : store.permohonan;
+      const backend = mysqlState.connected ? 'MYSQL+SERVER_STORE' : 'SERVER_STORE';
+      return res.json({
+        success: true,
+        backend,
+        mysqlConnected: mysqlState.connected,
+        permohonan,
+        updatedAt: store.updatedAt
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal memuat daftar permohonan dari server: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  // Persistent Storage Save Endpoint (Create or Upsert)
+  app.post('/api/storage/permohonan', async (req, res) => {
+    const incoming = req.body?.permohonan || req.body;
+    const check = validatePermohonanPayload(incoming);
+    if (!check.valid) {
+      return res.status(400).json({ success: false, message: check.message });
+    }
+
+    try {
+      const savedAt = new Date().toISOString();
+      const sanitizedRecord = {
+        ...incoming,
+        id: String(incoming.id).trim(),
+        pegawaiId: String(incoming.pegawaiId).trim(),
+        jenisCuti: String(incoming.jenisCuti).trim(),
+        tanggalMulai: String(incoming.tanggalMulai).slice(0, 10),
+        tanggalSelesai: String(incoming.tanggalSelesai).slice(0, 10),
+        jumlahHari: Math.max(0, Number(incoming.jumlahHari) || 0),
+        serverSavedAt: savedAt,
+        updatedAt: savedAt
+      };
+
+      const store = readServerStore();
+      const existing = store.permohonan.find((item: any) => String(item.id) === sanitizedRecord.id);
+      const mergedRecord = existing ? mergePermohonanRecord(existing, sanitizedRecord) : sanitizedRecord;
+      mergedRecord.serverSavedAt = savedAt;
+      mergedRecord.updatedAt = savedAt;
+
+      const updatedList = existing
+        ? store.permohonan.map((item: any) => (String(item.id) === mergedRecord.id ? mergedRecord : item))
+        : [mergedRecord, ...store.permohonan];
+
+      writeServerStore({
+        version: 1,
+        updatedAt: savedAt,
+        permohonan: updatedList
+      });
+
+      const mysqlSaved = await tryUpsertMysqlPermohonan(mergedRecord);
+      const backend = mysqlSaved ? 'MYSQL+SERVER_STORE' : 'SERVER_STORE';
+
+      return res.json({
+        success: true,
+        backend,
+        permohonan: mergedRecord,
+        savedAt,
+        message: mysqlSaved
+          ? 'Permohonan tersimpan permanen ke MySQL & penyimpanan server.'
+          : 'Permohonan tersimpan permanen ke penyimpanan server (tersinkron lintas perangkat).'
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal menyimpan permohonan ke server: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  // Persistent Storage Update Endpoint (Merge approval/status/audit updates)
+  app.post('/api/storage/permohonan/update', async (req, res) => {
+    const incoming = req.body?.permohonan || req.body;
+    const id = typeof incoming?.id === 'string' ? incoming.id.trim() : '';
+    if (!id || id.length > 80) {
+      return res.status(400).json({ success: false, message: 'ID permohonan wajib diisi untuk pembaruan.' });
+    }
+
+    try {
+      const savedAt = new Date().toISOString();
+      const store = readServerStore();
+      const existing = store.permohonan.find((item: any) => String(item.id) === id);
+
+      if (!existing) {
+        const check = validatePermohonanPayload(incoming);
+        if (!check.valid) {
+          return res.status(404).json({ success: false, message: 'Permohonan tidak ditemukan di server dan payload tidak lengkap.' });
+        }
+      }
+
+      const mergedRecord = existing
+        ? mergePermohonanRecord(existing, { ...incoming, id, updatedAt: savedAt, serverSavedAt: savedAt })
+        : { ...incoming, id, updatedAt: savedAt, serverSavedAt: savedAt };
+
+      mergedRecord.updatedAt = savedAt;
+      mergedRecord.serverSavedAt = savedAt;
+
+      const updatedList = existing
+        ? store.permohonan.map((item: any) => (String(item.id) === id ? mergedRecord : item))
+        : [mergedRecord, ...store.permohonan];
+
+      writeServerStore({
+        version: 1,
+        updatedAt: savedAt,
+        permohonan: updatedList
+      });
+
+      const mysqlSaved = await tryUpsertMysqlPermohonan(mergedRecord);
+      const backend = mysqlSaved ? 'MYSQL+SERVER_STORE' : 'SERVER_STORE';
+
+      return res.json({
+        success: true,
+        backend,
+        permohonan: mergedRecord,
+        savedAt,
+        message: 'Perubahan permohonan tersimpan di server.'
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal memperbarui permohonan di server: ' + (err?.message || 'Error internal')
+      });
+    }
   });
 
   // Health Check Endpoint
@@ -698,6 +1085,14 @@ async function startServer() {
       success: true,
       dispatched,
       message: notes.length > 0 ? notes.join(' ') : 'Hook notifikasi tercatat (in-app aktif).'
+    });
+  });
+
+  // JSON 404 handler for unmatched API routes (prevent SPA index.html fallback on /api/*)
+  app.all('/api/*', (req, res) => {
+    res.status(404).json({
+      success: false,
+      message: `Endpoint API tidak ditemukan: ${req.method} ${req.path}`
     });
   });
 

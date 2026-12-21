@@ -15,7 +15,8 @@ import {
   isKadilmiltiRole,
   isApprovedFinal,
   isQuotaCurrentlyDeducted,
-  getReadableStatusLabel
+  getReadableStatusLabel,
+  getSubordinateHierarchy
 } from '../utils/approvalUtils';
 import { CheckSquare, ShieldCheck, Clock, UserCheck, Users, Send, CheckCircle2, Filter, AlertTriangle, Info, History, Ban, RotateCcw, Edit3, X, ArrowLeft } from 'lucide-react';
 
@@ -62,18 +63,16 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
   const isHighLevelRole = currentUser.role === 'ADMIN' || isUserHr || isUserKadilmilti;
 
   // Filter scope state
-  const [filterScope, setFilterScope] = useState<'PENDING_MY_LEVEL' | 'DIRECT_SUBORDINATES' | 'ALL'>('PENDING_MY_LEVEL');
+  const [filterScope, setFilterScope] = useState<'PENDING_MY_LEVEL' | 'DIRECT_SUBORDINATES' | 'SUBORDINATES_AND_ME' | 'MY_OWN' | 'ALL'>('PENDING_MY_LEVEL');
+
+  // Recursive subordinate hierarchy of current user (direct + subordinates of direct subordinates, excluding self)
+  const subordinateHierarchy = getSubordinateHierarchy(currentUser.id, pegawaiList);
+  const myDirectSubordinateIds = subordinateHierarchy.directIds;
+  const myRecursiveSubordinateIds = subordinateHierarchy.ids;
+  const subordinateDepthById = subordinateHierarchy.depthById;
 
   // Helper: Check if applicant is a direct subordinate of the logged-in user
-  const isSubordinateOfCurrentUser = (pegawaiId: string) => {
-    const applicant = pegawaiList.find(peg => peg.id === pegawaiId);
-    return applicant ? applicant.atasanLangsungId === currentUser.id : false;
-  };
-
-  // Direct subordinates list of current user
-  const myDirectSubordinateIds = pegawaiList
-    .filter(p => p.atasanLangsungId === currentUser.id)
-    .map(p => p.id);
+  const isSubordinateOfCurrentUser = (pegawaiId: string) => myDirectSubordinateIds.includes(pegawaiId);
 
   const plhFlags = {
     isCurrentUserPlhKadilmilti,
@@ -86,19 +85,31 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
     isPendingUserAction(p, currentUser, pegawaiList, plhFlags)
   );
 
-  // 2. All requests from direct subordinates
-  const directSubordinateRequests = permohonanList.filter(p => 
-    myDirectSubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id
+  // 2. Recursive subordinates ONLY (STRICTLY excludes current user's own requests)
+  const recursiveSubordinateRequests = permohonanList.filter(
+    p => p.pegawaiId !== currentUser.id && myRecursiveSubordinateIds.includes(p.pegawaiId)
   );
+
+  // 3. Explicit combined view: recursive subordinates + own requests
+  const subordinatesAndMeRequests = permohonanList.filter(
+    p => myRecursiveSubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id
+  );
+
+  // 4. Own requests only
+  const myOwnRequests = permohonanList.filter(p => p.pegawaiId === currentUser.id);
 
   // Active display list based on active filter scope
   let displayList: PermohonanCuti[] = [];
   if (filterScope === 'PENDING_MY_LEVEL') {
     displayList = pendingMyLevelList;
   } else if (filterScope === 'DIRECT_SUBORDINATES') {
-    displayList = directSubordinateRequests;
+    displayList = recursiveSubordinateRequests;
+  } else if (filterScope === 'SUBORDINATES_AND_ME') {
+    displayList = subordinatesAndMeRequests;
+  } else if (filterScope === 'MY_OWN') {
+    displayList = myOwnRequests;
   } else {
-    displayList = isHighLevelRole || myDirectSubordinateIds.length > 0
+    displayList = isHighLevelRole || myRecursiveSubordinateIds.length > 0
       ? permohonanList
       : permohonanList.filter(p => p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id);
   }
@@ -259,7 +270,7 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
           </div>
 
           <div className="text-[11px] font-mono font-bold text-amber-300 bg-[#012f6c] px-2.5 py-1 rounded border border-[#023e8a] shrink-0">
-            Bawahan Langsung: {myDirectSubordinateIds.length} Personel
+            Bawahan: {myDirectSubordinateIds.length} Langsung • {Math.max(0, myRecursiveSubordinateIds.length - myDirectSubordinateIds.length)} Turunan
           </div>
         </div>
       </div>
@@ -295,14 +306,38 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
 
               <button
                 onClick={() => setFilterScope('DIRECT_SUBORDINATES')}
-                className={`w-full px-3 py-1.5 rounded-lg text-left font-bold flex items-center justify-between transition text-[11px] ${
+                className={`w-full px-3 py-1.5 rounded-lg text-left font-bold flex items-center justify-between transition text-[11px] cursor-pointer ${
                   filterScope === 'DIRECT_SUBORDINATES'
                     ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
                     : 'text-slate-300 hover:text-white hover:bg-slate-800'
                 }`}
               >
-                <span>👥 Bawahan Langsung Saya</span>
-                <span className="font-mono text-[10px]">{directSubordinateRequests.length}</span>
+                <span>👥 Bawahan &amp; Turunan Saya</span>
+                <span className="font-mono text-[10px]">{recursiveSubordinateRequests.length}</span>
+              </button>
+
+              <button
+                onClick={() => setFilterScope('SUBORDINATES_AND_ME')}
+                className={`w-full px-3 py-1.5 rounded-lg text-left font-bold flex items-center justify-between transition text-[11px] cursor-pointer ${
+                  filterScope === 'SUBORDINATES_AND_ME'
+                    ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <span>👥 Bawahan &amp; Saya</span>
+                <span className="font-mono text-[10px]">{subordinatesAndMeRequests.length}</span>
+              </button>
+
+              <button
+                onClick={() => setFilterScope('MY_OWN')}
+                className={`w-full px-3 py-1.5 rounded-lg text-left font-bold flex items-center justify-between transition text-[11px] cursor-pointer ${
+                  filterScope === 'MY_OWN'
+                    ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <span>👤 Pengajuan Saya</span>
+                <span className="font-mono text-[10px]">{myOwnRequests.length}</span>
               </button>
 
               {isHighLevelRole && (
@@ -352,11 +387,17 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
                       <span>{formatDDMMYYYY(item.tanggalPengajuan)}</span>
                     </div>
                     
-                    <div className="flex items-center justify-between mt-1">
-                      <h4 className="font-bold text-xs text-slate-900">{item.namaPegawai}</h4>
-                      {isDirectSub && (
-                        <span className="text-[9px] bg-sky-100 text-sky-800 border border-sky-200 px-1.5 py-0.2 rounded font-bold">
-                          Bawahan Langsung
+                    <div className="flex items-center justify-between mt-1 gap-2">
+                      <h4 className="font-bold text-xs text-slate-900 truncate">{item.namaPegawai}</h4>
+                      {subordinateDepthById[item.pegawaiId] !== undefined && (
+                        <span className={`shrink-0 text-[9px] border px-1.5 py-0.5 rounded font-bold ${
+                          subordinateDepthById[item.pegawaiId] === 1
+                            ? 'bg-sky-100 text-sky-800 border-sky-200'
+                            : 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                        }`}>
+                          {subordinateDepthById[item.pegawaiId] === 1
+                            ? 'Bawahan Langsung'
+                            : `Turunan Tk. ${subordinateDepthById[item.pegawaiId]}`}
                         </span>
                       )}
                     </div>

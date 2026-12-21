@@ -12,7 +12,8 @@ import {
   hasActiveCancellationRequest,
   canApplicantCancelDirectly,
   canApplicantRequestCancellation,
-  getSuspensionMetadata
+  getSuspensionMetadata,
+  getSubordinateHierarchy
 } from '../utils/approvalUtils';
 import { JenisAksiPembatalan } from '../types';
 import { 
@@ -79,17 +80,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
   const isHighLevelRole = currentUser.role === 'ADMIN' || currentUser.role === 'HR' || currentUser.role === 'KADILMILTI';
   const isHR = currentUser.role === 'HR' || currentUser.role === 'ADMIN';
 
-  // Direct subordinates of current user (strictly via atasanLangsungId)
-  const directSubordinateIds = pegawaiList
-    .filter(p => p.atasanLangsungId === currentUser.id)
-    .map(p => p.id);
+  // Recursive subordinates hierarchy (direct + subordinates of direct subordinates, excluding self)
+  const subordinateHierarchy = getSubordinateHierarchy(currentUser.id, pegawaiList);
+  const directSubordinateIds = subordinateHierarchy.directIds;
+  const subordinateIds = subordinateHierarchy.ids;
+  const subordinateDepthById = subordinateHierarchy.depthById;
 
-  // Check if current user is an Atasan or has direct subordinates
-  const mySubordinates = pegawaiList.filter(p => p.atasanLangsungId === currentUser.id);
+  // All subordinate records (recursive tree)
+  const mySubordinates = pegawaiList.filter(p => subordinateIds.includes(p.id));
   const isAtasan = currentUser.role === 'ATASAN_LANGSUNG' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR' || currentUser.role === 'KADILMILTI' || mySubordinates.length > 0;
 
   // Filter state for "Daftar Permohonan Cuti Terbaru"
-  const [recentFilter, setRecentFilter] = useState<'SUBORDINATES' | 'ALL' | 'MY_OWN'>(
+  const [recentFilter, setRecentFilter] = useState<'SUBORDINATES' | 'SUBORDINATES_AND_ME' | 'ALL' | 'MY_OWN'>(
     isHighLevelRole && !isHR ? 'ALL' : isAtasan || isHR ? 'SUBORDINATES' : 'MY_OWN'
   );
   const [searchTerm, setSearchTerm] = useState('');
@@ -141,23 +143,35 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
     }
 
     if (recentFilter === 'MY_OWN') {
-      return p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id;
+      return p.pegawaiId === currentUser.id;
     }
 
     if (isHighLevelRole && recentFilter === 'ALL' && !isHR) {
       return true; // Full view for Admin, Kadilmilti (non-HR)
     }
 
-    if (isHR && recentFilter === 'SUBORDINATES') {
-      return p.status === 'MENUNGGU_VERIFIKASI_HR' || directSubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id;
+    if (recentFilter === 'SUBORDINATES_AND_ME') {
+      if (isHR) {
+        return (
+          subordinateIds.includes(p.pegawaiId) ||
+          p.pegawaiId === currentUser.id ||
+          p.plhPegawaiId === currentUser.id ||
+          p.status === 'MENUNGGU_VERIFIKASI_HR'
+        );
+      }
+      return (
+        subordinateIds.includes(p.pegawaiId) ||
+        p.pegawaiId === currentUser.id ||
+        p.plhPegawaiId === currentUser.id
+      );
     }
 
-    // Direct subordinate view: only direct subordinates, self, or assigned Plh
-    return (
-      directSubordinateIds.includes(p.pegawaiId) ||
-      p.pegawaiId === currentUser.id ||
-      p.plhPegawaiId === currentUser.id
-    );
+    // Strict subordinate-only monitoring ('SUBORDINATES'): recursive subordinates only, EXCLUDING own requests
+    if (isHR && recentFilter === 'SUBORDINATES') {
+      return p.pegawaiId !== currentUser.id && (p.status === 'MENUNGGU_VERIFIKASI_HR' || subordinateIds.includes(p.pegawaiId));
+    }
+
+    return p.pegawaiId !== currentUser.id && subordinateIds.includes(p.pegawaiId);
   });
 
   // Metrics calculation according to user role scope
@@ -165,7 +179,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
     ? myLeaves 
     : (recentFilter === 'ALL' && isHighLevelRole && !isHR) 
       ? permohonanList 
-      : permohonanList.filter(p => directSubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id || (isHR && p.status === 'MENUNGGU_VERIFIKASI_HR'));
+      : recentFilter === 'MY_OWN'
+      ? permohonanList.filter(p => p.pegawaiId === currentUser.id)
+      : recentFilter === 'SUBORDINATES'
+      ? permohonanList.filter(p => p.pegawaiId !== currentUser.id && (subordinateIds.includes(p.pegawaiId) || (isHR && p.status === 'MENUNGGU_VERIFIKASI_HR')))
+      : permohonanList.filter(p => subordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id || (isHR && p.status === 'MENUNGGU_VERIFIKASI_HR'));
 
   // Subordinate leave requests waiting for currentUser's action/approval
   const pendingSubordinateApprovals = permohonanList.filter(p =>
@@ -732,6 +750,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                         }`}
                       >
                         <Users className="w-3.5 h-3.5" />
+                        Bawahan
+                      </button>
+
+                      <button
+                        onClick={() => setRecentFilter('SUBORDINATES_AND_ME')}
+                        className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition text-[11px] whitespace-nowrap cursor-pointer ${
+                          recentFilter === 'SUBORDINATES_AND_ME'
+                            ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+                            : 'text-slate-200 hover:text-white hover:bg-[#022c5c]'
+                        }`}
+                      >
+                        <Users className="w-3.5 h-3.5" />
                         Bawahan & Saya
                       </button>
 
@@ -818,7 +848,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                   ) : recentFilter === 'MY_OWN' ? (
                     <>Mode Tampilan: <strong>Permohonan Cuti Saya</strong></>
                   ) : recentFilter === 'SUBORDINATES' ? (
-                    <>Mode Tampilan: <strong>Hanya Bawahan Langsung Saya ({mySubordinates.length} Personel) & Saya</strong></>
+                    <>Mode Tampilan: <strong>Hanya Bawahan & Turunan ({directSubordinateIds.length} Langsung, {Math.max(0, subordinateIds.length - directSubordinateIds.length)} Turunan)</strong> — Pengajuan sendiri dipisahkan ke tab Pengajuan Saya</>
+                  ) : recentFilter === 'SUBORDINATES_AND_ME' ? (
+                    <>Mode Tampilan: <strong>Bawahan & Turunan ({mySubordinates.length} Personel) &amp; Pengajuan Saya</strong></>
                   ) : (
                     <>Mode Tampilan: <strong>Seluruh Permohonan Pegawai</strong> (Otoritas Khusus {currentUser.role})</>
                   )}
@@ -1078,7 +1110,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-3.5">
               <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
                 <Users className="w-4 h-4 text-amber-600" />
-                Bawahan Langsung Saya ({mySubordinates.length})
+                Bawahan &amp; Turunan ({mySubordinates.length})
               </h3>
               <button 
                 onClick={() => setActiveTab('bawahan')}
@@ -1090,7 +1122,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
 
             {mySubordinates.length === 0 ? (
               <p className="text-xs text-slate-500 italic py-2">
-                Anda tidak memiliki bawahan langsung dalam peta struktur saat ini.
+                Anda tidak memiliki bawahan dalam peta struktur saat ini.
               </p>
             ) : (
               <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
@@ -1098,10 +1130,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                   const subLeaves = permohonanList.filter(p => p.pegawaiId === sub.id && (p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN'));
                   const subKuota = sub.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 };
                   const sisa = subKuota.tahunIni + subKuota.tahunLalu - subKuota.terpakai;
+                  const depth = subordinateDepthById[sub.id] || 1;
                   return (
                     <div key={sub.id} className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between hover:bg-slate-100/70 transition">
                       <div className="min-w-0 pr-2">
-                        <div className="font-bold text-xs text-slate-900 truncate">{sub.nama}</div>
+                        <div className="font-bold text-xs text-slate-900 truncate flex items-center gap-1.5">
+                          <span className="truncate">{sub.nama}</span>
+                          <span className={`shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded border ${
+                            depth === 1 ? 'bg-sky-50 text-sky-700 border-sky-200' : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          }`}>
+                            {depth === 1 ? 'Langsung' : `Tk. ${depth}`}
+                          </span>
+                        </div>
                         <div className="text-[10px] text-slate-500 truncate">{sub.jabatan}</div>
                       </div>
                       <div className="text-right shrink-0">

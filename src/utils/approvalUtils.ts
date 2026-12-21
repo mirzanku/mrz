@@ -317,3 +317,63 @@ export function isPendingUserAction(
 
   return canUserApproveAtCurrentStage(request, currentUser, pegawaiList, plhFlags);
 }
+
+export interface SubordinateHierarchy {
+  /** Seluruh ID bawahan langsung maupun turunan (tidak termasuk supervisorId sendiri). */
+  ids: string[];
+  /** Hanya ID bawahan langsung (tingkat 1). */
+  directIds: string[];
+  /** Kedalaman tingkat struktur untuk setiap ID bawahan (1 = langsung, 2 = bawahan dari bawahan langsung, dst). */
+  depthById: Record<string, number>;
+}
+
+/**
+ * Menghitung seluruh pohon bawahan (langsung + bawahan dari bawahan langsung secara rekursif)
+ * berdasarkan relasi `atasanLangsungId`, aman dari referensi melingkar (cycle).
+ * Tidak pernah memasukkan `supervisorId` itu sendiri.
+ */
+export function getSubordinateHierarchy(
+  supervisorId: string,
+  pegawaiList: Pegawai[]
+): SubordinateHierarchy {
+  if (!supervisorId || !Array.isArray(pegawaiList)) {
+    return { ids: [], directIds: [], depthById: {} };
+  }
+
+  const childrenMap = new Map<string, string[]>();
+  for (const p of pegawaiList) {
+    if (!p?.id || !p.atasanLangsungId || p.atasanLangsungId === p.id) continue;
+    const list = childrenMap.get(p.atasanLangsungId) || [];
+    list.push(p.id);
+    childrenMap.set(p.atasanLangsungId, list);
+  }
+
+  const visited = new Set<string>([supervisorId]);
+  const depthById: Record<string, number> = {};
+  const ids: string[] = [];
+  const directIds: string[] = [];
+
+  const queue: Array<{ id: string; depth: number }> = [{ id: supervisorId, depth: 0 }];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const children = childrenMap.get(current.id) || [];
+    for (const childId of children) {
+      if (visited.has(childId)) continue;
+      visited.add(childId);
+      const nextDepth = current.depth + 1;
+      depthById[childId] = nextDepth;
+      ids.push(childId);
+      if (nextDepth === 1) directIds.push(childId);
+      queue.push({ id: childId, depth: nextDepth });
+    }
+  }
+
+  return { ids, directIds, depthById };
+}
+
+export function getRecursiveSubordinateIds(
+  supervisorId: string,
+  pegawaiList: Pegawai[]
+): string[] {
+  return getSubordinateHierarchy(supervisorId, pegawaiList).ids;
+}
