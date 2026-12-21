@@ -26,9 +26,10 @@ import {
 
 interface NavbarProps {
   setActiveTab?: (tab: string) => void;
+  setSelectedPermohonanId?: (id: string) => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
+export const Navbar: React.FC<NavbarProps> = ({ setActiveTab, setSelectedPermohonanId }) => {
   const { 
     currentUser, 
     notifications, 
@@ -102,7 +103,7 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
             <h1 className="text-base sm:text-lg font-bold text-white tracking-tight leading-tight">
               E-Cuti Dilmilti
             </h1>
-            <p className="text-xs text-blue-100 font-medium">
+            <p className="hidden sm:block text-xs text-blue-100 font-medium">
               Pengadilan Militer Tinggi V Makassar
             </p>
           </div>
@@ -123,7 +124,11 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
           {/* Database phpMyAdmin Live Connection Badge */}
           <div className="relative">
             <button
-              onClick={() => setShowDbModal(!showDbModal)}
+              onClick={() => {
+                setShowDbModal(prev => !prev);
+                setShowNotifications(false);
+                setShowUserDropdown(false);
+              }}
               className={`flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition ${
                 dbStatus.isConnected
                   ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40 hover:bg-emerald-500/30'
@@ -143,7 +148,7 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
 
             {/* DB Status Dropdown Menu */}
             {showDbModal && (
-              <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 overflow-hidden z-50">
+              <div className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-[4.25rem] sm:top-auto sm:mt-2 w-auto sm:w-96 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 overflow-hidden z-50">
                 <div className="p-3 bg-[#023e8a] text-white flex items-center justify-between border-b border-[#012f6c]">
                   <span className="font-bold text-sm flex items-center gap-2">
                     <Database className="w-4 h-4 text-white" />
@@ -236,7 +241,11 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
           {/* Real-time Notification Bell */}
           <div className="relative">
             <button
-              onClick={() => setShowNotifications(!showNotifications)}
+              onClick={() => {
+                setShowNotifications(prev => !prev);
+                setShowDbModal(false);
+                setShowUserDropdown(false);
+              }}
               className="p-2 text-white hover:bg-[#012f6c] rounded-lg transition relative"
               title="Notifikasi Real-time"
             >
@@ -250,7 +259,7 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
 
             {/* Notification Dropdown */}
             {showNotifications && (
-              <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 overflow-hidden z-50">
+              <div className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-[4.25rem] sm:top-auto sm:mt-2 w-auto sm:w-96 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 overflow-hidden z-50">
                 <div className="p-3 bg-[#023e8a] text-white flex items-center justify-between border-b border-[#012f6c]">
                   <span className="font-bold text-sm flex items-center gap-2">
                     <Bell className="w-4 h-4 text-white" />
@@ -259,23 +268,32 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
                   {unreadCount > 0 && (
                     <button 
                       onClick={markAllNotificationsAsRead}
-                      className="text-xs text-slate-200 hover:underline"
+                      className="text-xs text-slate-200 hover:underline cursor-pointer"
                     >
                       Tandai Semua Dibaca
                     </button>
                   )}
                 </div>
 
-                <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
                   {userNotifications.length === 0 ? (
                     <div className="p-6 text-center text-slate-400 text-xs">
                       Belum ada notifikasi untuk akun ini.
                     </div>
                   ) : (
-                    userNotifications.map((notif) => (
+                    userNotifications.slice(0, 10).map((notif) => (
                       <div 
                         key={notif.id}
-                        onClick={() => markNotificationAsRead(notif.id)}
+                        onClick={() => {
+                          markNotificationAsRead(notif.id);
+                          setShowNotifications(false);
+                          if (notif.linkId && setSelectedPermohonanId) {
+                            setSelectedPermohonanId(notif.linkId);
+                          }
+                          if (setActiveTab) {
+                            setActiveTab(notif.linkId ? (notif.targetTab || 'dashboard') : 'notifikasi');
+                          }
+                        }}
                         className={`p-3 transition cursor-pointer hover:bg-slate-50 ${!notif.dibaca ? 'bg-[#023e8a]/5' : ''}`}
                       >
                         <div className="flex items-center justify-between text-[11px] text-slate-500">
@@ -285,11 +303,32 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
                           <span>{notif.tanggal}</span>
                         </div>
                         <h5 className="font-bold text-xs text-slate-900 mt-0.5">{notif.judul}</h5>
-                        <p className="text-xs text-slate-600 mt-1 leading-snug">{notif.pesan}</p>
+                        <p className="text-xs text-slate-600 mt-1 leading-snug line-clamp-2">{notif.pesan}</p>
+                        {notif.linkId && (
+                          <span className="inline-flex items-center gap-1 mt-1.5 text-[10px] font-bold text-[#023e8a]">
+                            <ExternalLink className="w-3 h-3" />
+                            Buka berkas {notif.linkId}
+                          </span>
+                        )}
                       </div>
                     ))
                   )}
                 </div>
+
+                {setActiveTab && (
+                  <div className="p-2.5 bg-slate-50 border-t border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowNotifications(false);
+                        setActiveTab('notifikasi');
+                      }}
+                      className="w-full min-h-[38px] bg-[#023e8a] hover:bg-[#012f6c] text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                    >
+                      Buka Pusat Notifikasi
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -297,7 +336,11 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
           {/* User Account Menu */}
           <div className="relative">
             <button
-              onClick={() => setShowUserDropdown(!showUserDropdown)}
+              onClick={() => {
+                setShowUserDropdown(prev => !prev);
+                setShowDbModal(false);
+                setShowNotifications(false);
+              }}
               className="flex items-center gap-3 bg-[#012f6c] hover:bg-[#023575] border border-[#023e8a]/50 px-3 py-1.5 rounded-xl transition"
             >
               <div className="w-8 h-8 rounded-full bg-white text-[#023e8a] font-bold flex items-center justify-center text-sm shadow">
@@ -316,7 +359,7 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
 
             {/* Account Info Dropdown */}
             {showUserDropdown && (
-              <div className="absolute right-0 mt-2 w-72 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 overflow-hidden z-50">
+              <div className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-[4.25rem] sm:top-auto sm:mt-2 w-auto sm:w-72 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 overflow-hidden z-50">
                 <div className="p-4 bg-[#023e8a] text-white border-b border-[#012f6c]">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-full bg-white text-[#023e8a] font-bold flex items-center justify-center text-base shadow">

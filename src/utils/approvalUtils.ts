@@ -1,4 +1,4 @@
-import { Pegawai, PermohonanCuti } from '../types';
+import { MetadataPenangguhan, Pegawai, PermohonanCuti } from '../types';
 
 export interface PlhAuthorityFlags {
   isCurrentUserPlhKadilmilti?: boolean;
@@ -15,6 +15,10 @@ export function isHrRole(role: string): boolean {
 
 export function isKadilmiltiRole(role: string): boolean {
   return (KADILMILTI_ROLES as readonly string[]).includes(role);
+}
+
+export function isApprovedFinal(p: PermohonanCuti): boolean {
+  return p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN';
 }
 
 /**
@@ -43,6 +47,25 @@ export function isAwaitingKadilmilti(p: PermohonanCuti): boolean {
 }
 
 /**
+ * Menentukan apakah permohonan telah resmi ditangguhkan oleh pejabat berwenang (Kadilmilti/PPK)
+ * sehingga Surat/Berita Acara Penangguhan dapat dicetak.
+ */
+export function isOfficiallySuspended(p: PermohonanCuti): boolean {
+  if (p.status !== 'DITANGGUHKAN') return false;
+  if (isAtasanProposedSuspension(p)) return false;
+  return Boolean(p.keputusanKadilmilti || p.metadataPenangguhan?.disahkanOlehNama);
+}
+
+/**
+ * Menentukan apakah ada pengajuan pembatalan/penangguhan dari pemohon (pasca-persetujuan)
+ * yang masih berjalan dalam alur persetujuan.
+ */
+export function hasActiveCancellationRequest(p: PermohonanCuti): boolean {
+  const tahap = p.pengajuanPembatalan?.tahap;
+  return tahap === 'MENUNGGU_VERIFIKASI_HR' || tahap === 'MENUNGGU_ATASAN_LANGSUNG' || tahap === 'MENUNGGU_KADILMILTI';
+}
+
+/**
  * Menentukan apakah permohonan masih aktif berjalan dalam alur persetujuan (belum final).
  */
 export function isPendingStatus(p: PermohonanCuti): boolean {
@@ -50,18 +73,180 @@ export function isPendingStatus(p: PermohonanCuti): boolean {
 }
 
 /**
- * Label status yang mudah dibaca dan membedakan usulan penangguhan atasan vs keputusan final Kadilmilti.
+ * Menentukan apakah pemohon boleh membatalkan langsung (hanya sebelum keputusan final).
+ */
+export function canApplicantCancelDirectly(p: PermohonanCuti, userId: string): boolean {
+  return p.pegawaiId === userId && isPendingStatus(p) && !p.keputusanKadilmilti;
+}
+
+/**
+ * Menentukan apakah pemohon dapat mengajukan permohonan pembatalan/penangguhan (setelah disetujui).
+ */
+export function canApplicantRequestCancellation(p: PermohonanCuti, userId: string): boolean {
+  return p.pegawaiId === userId && isApprovedFinal(p) && !hasActiveCancellationRequest(p);
+}
+
+/**
+ * Menentukan apakah kuota cuti tahunan untuk permohonan ini saat ini tercatat sudah terpotong.
+ * Aman untuk data lama yang belum memiliki flag kuotaSudahDipotong.
+ */
+export function isQuotaCurrentlyDeducted(p: PermohonanCuti): boolean {
+  if (p.jenisCuti !== 'CUTI_TAHUNAN') return false;
+  if (typeof p.kuotaSudahDipotong === 'boolean') return p.kuotaSudahDipotong;
+  return isApprovedFinal(p);
+}
+
+/**
+ * Menghasilkan metadata penangguhan yang konsisten untuk data baru maupun data lama.
+ */
+export function getSuspensionMetadata(p: PermohonanCuti): MetadataPenangguhan {
+  const yearN = p.tanggalMulai ? new Date(p.tanggalMulai).getFullYear() : new Date().getFullYear();
+  if (p.metadataPenangguhan) {
+    return {
+      ...p.metadataPenangguhan,
+      tahunHakCuti: p.metadataPenangguhan.tahunHakCuti || yearN,
+      tahunN1: p.metadataPenangguhan.tahunN1 ?? yearN - 1,
+      kuotaTerpotong: false
+    };
+  }
+  const catatan =
+    p.keputusanKadilmilti?.catatan ||
+    p.persetujuanAtasanLangsung?.catatan ||
+    p.verifikasiHr?.catatan ||
+    'Ditangguhkan demi kepentingan dinas sesuai ketentuan yang berlaku.';
+  return {
+    tahunHakCuti: yearN,
+    tahunN1: yearN - 1,
+    catatanPenangguhan: catatan,
+    diusulkanOlehNama: p.persetujuanAtasanLangsung?.keputusan === 'TANGGUHKAN' ? p.persetujuanAtasanLangsung.namaPegawai : undefined,
+    disahkanOlehNama: p.keputusanKadilmilti?.keputusan === 'TANGGUHKAN' ? p.keputusanKadilmilti.namaPegawai : undefined,
+    tanggalPengesahan: p.keputusanKadilmilti?.tanggalAction,
+    kuotaTerpotong: false,
+    sumber: p.keputusanKadilmilti?.keputusan === 'TANGGUHKAN'
+      ? 'KADILMILTI'
+      : p.persetujuanAtasanLangsung?.keputusan === 'TANGGUHKAN'
+      ? 'ATASAN_LANGSUNG'
+      : 'HR'
+  };
+}
+
+/**
+ * Label status yang mudah dibaca dan membedakan usulan penangguhan atasan, keputusan final Kadilmilti,
+ * serta pengajuan pembatalan/penangguhan pasca-persetujuan.
  */
 export function getReadableStatusLabel(p: PermohonanCuti): string {
+  if (hasActiveCancellationRequest(p) && p.pengajuanPembatalan) {
+    const jenisLabel = p.pengajuanPembatalan.jenis === 'PENANGGUHAN' ? 'PENANGGUHAN' : 'PEMBATALAN';
+    return `${isApprovedFinal(p) ? 'DISETUJUI' : p.status} • USULAN ${jenisLabel}`;
+  }
+  if (p.rekomendasiBatalAtasan && isPendingStatus(p)) {
+    return `${isAtasanProposedSuspension(p) ? 'USULAN TANGGUHKAN ATASAN' : (p.status || '').replace(/_/g, ' ')} • REKOM. BATAL`;
+  }
   if (isAtasanProposedSuspension(p)) {
     return 'USULAN TANGGUHKAN ATASAN (MENUNGGU KADILMILTI)';
   }
   if (p.status === 'DITANGGUHKAN') {
-    if (p.keputusanKadilmilti) return 'DITANGGUHKAN RESMI KADILMILTI';
+    if (p.keputusanKadilmilti || p.metadataPenangguhan?.disahkanOlehNama) return 'DITANGGUHKAN RESMI KADILMILTI';
     if (p.verifikasiHr?.keputusan === 'TANGGUHKAN') return 'DITANGGUHKAN VERIFIKASI HR';
     return 'DITANGGUHKAN';
   }
   return (p.status || '').replace(/_/g, ' ');
+}
+
+/**
+ * Watermark dokumen cetak sesuai status permohonan.
+ */
+export function getDocumentWatermarkInfo(p: PermohonanCuti): {
+  text: string;
+  subtext: string;
+  colorClass: string;
+  borderClass: string;
+} {
+  if (p.status === 'DIBATALKAN') {
+    return {
+      text: 'DIBATALKAN',
+      subtext: 'DOKUMEN TIDAK BERLAKU • HAK CUTI UTUH',
+      colorClass: 'text-rose-700/20',
+      borderClass: 'border-rose-700/25'
+    };
+  }
+  if (p.status === 'DITOLAK') {
+    return {
+      text: 'TIDAK DISETUJUI',
+      subtext: 'PERMOHONAN DITOLAK • HAK CUTI UTUH',
+      colorClass: 'text-rose-700/20',
+      borderClass: 'border-rose-700/25'
+    };
+  }
+  if (isOfficiallySuspended(p)) {
+    return {
+      text: 'DITANGGUHKAN RESMI',
+      subtext: 'DISAHKAN PEJABAT BERWENANG • HAK CUTI TIDAK TERPOTONG',
+      colorClass: 'text-amber-700/22',
+      borderClass: 'border-amber-700/30'
+    };
+  }
+  if (hasActiveCancellationRequest(p)) {
+    return {
+      text: 'USULAN PEMBATALAN',
+      subtext: 'DALAM PROSES PERSETUJUAN PEMBATALAN / PENANGGUHAN',
+      colorClass: 'text-orange-700/22',
+      borderClass: 'border-orange-700/30'
+    };
+  }
+  if (isApprovedFinal(p)) {
+    return {
+      text: p.status === 'DISETUJUI_DENGAN_PERUBAHAN' ? 'DISETUJUI (PERUBAHAN)' : 'DISAHKAN — DISETUJUI',
+      subtext: 'E-CUTI DILMILTI V MAKASSAR',
+      colorClass: 'text-emerald-700/14',
+      borderClass: 'border-emerald-700/20'
+    };
+  }
+  if (isAtasanProposedSuspension(p)) {
+    return {
+      text: 'USULAN DITANGGUHKAN',
+      subtext: 'DRAFT — MENUNGGU KEPUTUSAN & TTD KADILMILTI',
+      colorClass: 'text-amber-700/20',
+      borderClass: 'border-amber-700/25'
+    };
+  }
+  return {
+    text: 'DRAFT — BELUM DISAHKAN',
+    subtext: 'MENUNGGU PERSETUJUAN BERJENJANG',
+    colorClass: 'text-slate-600/18',
+    borderClass: 'border-slate-600/25'
+  };
+}
+
+/**
+ * Mengecek apakah user dapat memproses pengajuan pembatalan/penangguhan pasca-persetujuan pada tahapnya saat ini.
+ */
+export function canUserProcessCancellationRequest(
+  request: PermohonanCuti | null,
+  currentUser: Pegawai,
+  pegawaiList: Pegawai[],
+  plhFlags: PlhAuthorityFlags = {}
+): boolean {
+  if (!request || !hasActiveCancellationRequest(request) || !request.pengajuanPembatalan) return false;
+  const tahap = request.pengajuanPembatalan.tahap;
+  if (tahap === 'MENUNGGU_VERIFIKASI_HR') {
+    return isHrRole(currentUser.role) || currentUser.role === 'ADMIN';
+  }
+  if (tahap === 'MENUNGGU_ATASAN_LANGSUNG') {
+    if (currentUser.role === 'ADMIN') return true;
+    const applicant = pegawaiList.find(peg => peg.id === request.pegawaiId);
+    const isSubordinate = applicant ? applicant.atasanLangsungId === currentUser.id : false;
+    return Boolean(
+      isSubordinate ||
+      plhFlags.isCurrentUserPlhAtasanLangsung ||
+      plhFlags.isCurrentUserPlhWakadilmilti
+    );
+  }
+  if (tahap === 'MENUNGGU_KADILMILTI') {
+    if (currentUser.role === 'ADMIN') return true;
+    return Boolean(isKadilmiltiRole(currentUser.role) || plhFlags.isCurrentUserPlhKadilmilti);
+  }
+  return false;
 }
 
 /**
@@ -116,6 +301,11 @@ export function isPendingUserAction(
 ): boolean {
   // Pengajuan milik sendiri tidak masuk antrean persetujuan bawahan/tindakan penyetuju
   if (request.pegawaiId === currentUser.id) return false;
+
+  // Usulan pembatalan/penangguhan pasca-persetujuan yang menunggu tindakan user
+  if (canUserProcessCancellationRequest(request, currentUser, pegawaiList, plhFlags)) {
+    return true;
+  }
 
   // Designated Plh request awaiting confirmation (only while request is still active in workflow)
   const plhNeedsConfirmation =

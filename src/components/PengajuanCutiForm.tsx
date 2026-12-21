@@ -1,9 +1,18 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { JenisCuti, PermohonanCuti } from '../types';
+import { JenisAksiPembatalan, JenisCuti, PermohonanCuti } from '../types';
 import { generateNomorSurat } from '../utils/numbering';
 import { formatDDMMYYYY, formatIndonesianDate } from '../utils/dateUtils';
-import { isPendingStatus, isAwaitingKadilmilti, isAtasanProposedSuspension } from '../utils/approvalUtils';
+import {
+  isPendingStatus,
+  isAwaitingKadilmilti,
+  isAtasanProposedSuspension,
+  isOfficiallySuspended,
+  hasActiveCancellationRequest,
+  canApplicantCancelDirectly,
+  canApplicantRequestCancellation,
+  getSuspensionMetadata
+} from '../utils/approvalUtils';
 import { 
   FilePlus, 
   Calendar, 
@@ -32,7 +41,7 @@ interface FormProps {
 }
 
 export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelectedPermohonanId }) => {
-  const { currentUser, pegawaiList, permohonanList, submitPermohonan, cancelPermohonan, numberingConfig } = useApp();
+  const { currentUser, pegawaiList, permohonanList, submitPermohonan, cancelPermohonan, requestCancellationOrSuspension, numberingConfig } = useApp();
 
   const nextNumberPreview = generateNomorSurat(numberingConfig, numberingConfig.counterTerakhir + 1);
 
@@ -57,6 +66,13 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
   // Cancellation Modal State
   const [cancelModalItem, setCancelModalItem] = useState<PermohonanCuti | null>(null);
   const [cancelReasonInput, setCancelReasonInput] = useState('');
+  const [cancelError, setCancelError] = useState('');
+
+  // Post-approval Cancellation/Suspension Request Modal State
+  const [reqCancelItem, setReqCancelItem] = useState<PermohonanCuti | null>(null);
+  const [reqCancelJenis, setReqCancelJenis] = useState<JenisAksiPembatalan>('PEMBATALAN');
+  const [reqCancelReason, setReqCancelReason] = useState('');
+  const [reqCancelError, setReqCancelError] = useState('');
 
   // My Leave Requests list
   const myLeaves = permohonanList.filter(p => p.pegawaiId === currentUser.id);
@@ -148,9 +164,18 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
 
   const handleConfirmCancel = () => {
     if (!cancelModalItem) return;
-    cancelPermohonan(cancelModalItem.id, cancelReasonInput || 'Dibatalkan oleh Pemohon');
-    setCancelModalItem(null);
-    setCancelReasonInput('');
+    if (!cancelReasonInput.trim()) {
+      setCancelError('Alasan pembatalan wajib diisi.');
+      return;
+    }
+    const res = cancelPermohonan(cancelModalItem.id, cancelReasonInput);
+    if (res.success) {
+      setCancelModalItem(null);
+      setCancelReasonInput('');
+      setCancelError('');
+    } else {
+      setCancelError(res.message);
+    }
   };
 
   const getStatusBadge = (item: PermohonanCuti) => {
@@ -343,7 +368,7 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
                 <span className="text-slate-400 block">Jabatan</span>
                 <strong className="text-slate-900">{currentUser.jabatan}</strong>
               </div>
-              <div className="col-span-2">
+              <div className="md:col-span-2">
                 <span className="text-slate-400 block">Unit Kerja</span>
                 <strong className="text-slate-900">{currentUser.unitBagian}</strong>
               </div>
@@ -723,7 +748,114 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
             </button>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Card View (< md) - Zero Horizontal Scroll */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {myLeaves.length > 0 ? (
+              myLeaves.map((item) => {
+                const isCancellable = canApplicantCancelDirectly(item, currentUser.id);
+                const canReqCancel = canApplicantRequestCancellation(item, currentUser.id);
+                const isSuspended = isOfficiallySuspended(item);
+                return (
+                  <div key={item.id} className="p-4 space-y-3 bg-white">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="font-mono text-[10px] font-bold text-slate-500 block">{item.nomorSurat}</span>
+                        <h4 className="font-bold text-sm text-slate-900 mt-0.5">{(item.jenisCuti || '').replace('CUTI_', '')}</h4>
+                        <p className="text-[11px] text-slate-500">Diajukan: {formatDDMMYYYY(item.tanggalPengajuan)}</p>
+                      </div>
+                      <span className="shrink-0 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                        {item.jumlahHari} Hari
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-slate-600 line-clamp-2">{item.alasanCuti}</p>
+
+                    <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100 space-y-1.5 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-slate-700 font-medium">
+                          {formatDDMMYYYY(item.tanggalMulai)} s/d {formatDDMMYYYY(item.tanggalSelesai)}
+                        </span>
+                        {getStatusBadge(item)}
+                      </div>
+                      {item.plhNama && (
+                        <div className="text-slate-600">Plh: <strong className="text-slate-800">{item.plhNama}</strong></div>
+                      )}
+                      {isSuspended && (
+                        <div className="text-emerald-700 font-semibold">
+                          ✓ Hak cuti utuh (Thn {getSuspensionMetadata(item).tahunHakCuti})
+                        </div>
+                      )}
+                      {hasActiveCancellationRequest(item) && item.pengajuanPembatalan && (
+                        <div className="text-orange-700 font-semibold">
+                          ⏳ Usulan {item.pengajuanPembatalan.jenis} ({item.pengajuanPembatalan.tahap.replace(/_/g, ' ')})
+                        </div>
+                      )}
+                      {item.alasanBatal && (
+                        <div className="text-slate-500 italic">Catatan Batal: {item.alasanBatal}</div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col gap-2">
+                      {isCancellable && (
+                        <button
+                          onClick={() => {
+                            setCancelError('');
+                            setCancelReasonInput('');
+                            setCancelModalItem(item);
+                          }}
+                          className="w-full min-h-[42px] px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Ban className="w-3.5 h-3.5 text-rose-600" />
+                          Batalkan Pengajuan
+                        </button>
+                      )}
+                      {canReqCancel && (
+                        <button
+                          onClick={() => {
+                            setReqCancelError('');
+                            setReqCancelReason('');
+                            setReqCancelJenis('PEMBATALAN');
+                            setReqCancelItem(item);
+                          }}
+                          className="w-full min-h-[42px] px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                        >
+                          Ajukan Batal/Tangguh
+                        </button>
+                      )}
+                      {setSelectedPermohonanId && (
+                        <button
+                          onClick={() => {
+                            setSelectedPermohonanId(item.id);
+                            setActiveTab('rekap');
+                          }}
+                          className={`w-full min-h-[42px] px-3 py-2 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
+                            isSuspended ? 'bg-amber-600 hover:bg-amber-700' : 'bg-[#023e8a] hover:bg-[#012f6c]'
+                          }`}
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          {isSuspended ? 'Cetak Penangguhan' : 'Detail Form'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="p-10 text-center text-slate-500">
+                <Clock className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+                <p className="font-bold text-sm text-slate-700">Belum ada riwayat permohonan cuti.</p>
+                <button
+                  onClick={() => setViewMode('FORM')}
+                  className="mt-3 min-h-[42px] px-4 py-2 bg-amber-500 text-slate-950 font-bold text-xs rounded-xl hover:bg-amber-400 transition cursor-pointer"
+                >
+                  + Buat Permohonan Cuti Baru
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Table View (>= md) */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-100 text-[11px] font-bold text-slate-600 uppercase tracking-wider border-b border-slate-200">
@@ -738,7 +870,9 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
               <tbody className="divide-y divide-slate-100 text-xs">
                 {myLeaves.length > 0 ? (
                   myLeaves.map((item) => {
-                    const isCancellable = item.status === 'MENUNGGU_VERIFIKASI_HR';
+                    const isCancellable = canApplicantCancelDirectly(item, currentUser.id);
+                    const canReqCancel = canApplicantRequestCancellation(item, currentUser.id);
+                    const isSuspended = isOfficiallySuspended(item);
 
                     return (
                       <tr key={item.id} className="hover:bg-slate-50 transition">
@@ -770,6 +904,16 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
                         </td>
                         <td className="p-3.5">
                           {getStatusBadge(item)}
+                          {isSuspended && (
+                            <span className="block text-[10px] text-emerald-700 font-semibold mt-1">
+                              ✓ Hak cuti utuh (Thn {getSuspensionMetadata(item).tahunHakCuti})
+                            </span>
+                          )}
+                          {hasActiveCancellationRequest(item) && item.pengajuanPembatalan && (
+                            <span className="block text-[10px] text-orange-700 font-semibold mt-1">
+                              ⏳ Usulan {item.pengajuanPembatalan.jenis} ({item.pengajuanPembatalan.tahap.replace(/_/g, ' ')})
+                            </span>
+                          )}
                           {item.alasanBatal && (
                             <span className="block text-[10px] text-slate-500 mt-1 italic">
                               Catatan Batal: {item.alasanBatal}
@@ -777,30 +921,51 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
                           )}
                         </td>
                         <td className="p-3.5 text-right">
-                          <div className="flex items-center justify-end gap-2">
-                            {/* Batal Cuti Button */}
+                          <div className="flex flex-wrap items-center justify-end gap-2">
                             {isCancellable && (
                               <button
-                                onClick={() => setCancelModalItem(item)}
-                                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg text-[11px] font-bold transition flex items-center gap-1"
-                                title="Batalkan Pengajuan Cuti ini (Sisa cuti tidak berkurang)"
+                                onClick={() => {
+                                  setCancelError('');
+                                  setCancelReasonInput('');
+                                  setCancelModalItem(item);
+                                }}
+                                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
+                                title="Batalkan Pengajuan Cuti ini sebelum keputusan final"
                               >
                                 <Ban className="w-3.5 h-3.5 text-rose-600" />
-                                Batal Cuti
+                                Batalkan Pengajuan
                               </button>
                             )}
 
-                            {/* Cetak / Detail */}
+                            {canReqCancel && (
+                              <button
+                                onClick={() => {
+                                  setReqCancelError('');
+                                  setReqCancelReason('');
+                                  setReqCancelJenis('PEMBATALAN');
+                                  setReqCancelItem(item);
+                                }}
+                                className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-[11px] font-bold transition cursor-pointer"
+                                title="Ajukan pembatalan atau penangguhan cuti yang sudah disetujui"
+                              >
+                                Ajukan Batal/Tangguh
+                              </button>
+                            )}
+
                             {setSelectedPermohonanId && (
                               <button
                                 onClick={() => {
                                   setSelectedPermohonanId(item.id);
                                   setActiveTab('rekap');
                                 }}
-                                className="px-3 py-1.5 bg-[#023e8a] hover:bg-[#012f6c] text-white rounded-lg text-[11px] font-semibold transition flex items-center gap-1 shadow-xs"
+                                className={`px-3 py-1.5 text-white rounded-lg text-[11px] font-semibold transition flex items-center gap-1 shadow-xs cursor-pointer ${
+                                  isSuspended
+                                    ? 'bg-amber-600 hover:bg-amber-700'
+                                    : 'bg-[#023e8a] hover:bg-[#012f6c]'
+                                }`}
                               >
                                 <Printer className="w-3.5 h-3.5" />
-                                Detail Form
+                                {isSuspended ? 'Cetak Penangguhan' : 'Detail Form'}
                               </button>
                             )}
                           </div>
@@ -830,8 +995,8 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
 
       {/* CANCELLATION CONFIRMATION MODAL */}
       {cancelModalItem && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150 space-y-4">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150 space-y-4">
             
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2 text-rose-600 font-bold text-base">
@@ -873,34 +1038,118 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Alasan Pembatalan (Opsional):</label>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Alasan Pembatalan <span className="text-rose-600">*</span>
+              </label>
               <textarea
                 rows={2}
                 placeholder="Misal: Rencana kegiatan dibatalkan / Perubahan jadwal kedinasan..."
                 value={cancelReasonInput}
-                onChange={e => setCancelReasonInput(e.target.value)}
+                onChange={e => {
+                  setCancelReasonInput(e.target.value);
+                  if (cancelError) setCancelError('');
+                }}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
               />
+              {cancelError && <p className="text-[11px] text-rose-600 font-semibold mt-1">{cancelError}</p>}
             </div>
 
-            <div className="pt-2 flex justify-end gap-3">
+            <div className="pt-2 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 sm:gap-3">
               <button
                 type="button"
                 onClick={() => setCancelModalItem(null)}
-                className="px-4 py-2 border border-slate-300 text-slate-700 font-semibold rounded-xl text-xs hover:bg-slate-50"
+                className="min-h-[42px] px-4 py-2 border border-slate-300 text-slate-700 font-semibold rounded-xl text-xs hover:bg-slate-50 cursor-pointer"
               >
                 Kembali
               </button>
               <button
                 type="button"
                 onClick={handleConfirmCancel}
-                className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs transition shadow-md flex items-center gap-1.5"
+                className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs transition shadow-md flex items-center gap-1.5 cursor-pointer"
               >
                 <Ban className="w-4 h-4" />
                 Ya, Batalkan Pengajuan Cuti
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* POST-APPROVAL CANCELLATION / SUSPENSION REQUEST MODAL */}
+      {reqCancelItem && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2 text-amber-700 font-bold text-base">
+                <ShieldAlert className="w-5 h-5" />
+                Ajukan Pembatalan / Penangguhan
+              </div>
+              <button
+                onClick={() => setReqCancelItem(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              Usulan atas cuti yang telah disetujui (<strong>{reqCancelItem.nomorSurat}</strong>) akan masuk ke alur persetujuan: <strong>HR → Atasan Langsung → Kadilmilti</strong>.
+            </p>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Jenis Usulan</label>
+              <select
+                value={reqCancelJenis}
+                onChange={e => setReqCancelJenis(e.target.value as JenisAksiPembatalan)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold focus:outline-none"
+              >
+                <option value="PEMBATALAN">Pembatalan Cuti</option>
+                <option value="PENANGGUHAN">Penangguhan Cuti (Hak Cuti Utuh)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Alasan Pengajuan <span className="text-rose-600">*</span>
+              </label>
+              <textarea
+                rows={2}
+                placeholder="Jelaskan alasan pembatalan atau penangguhan..."
+                value={reqCancelReason}
+                onChange={e => {
+                  setReqCancelReason(e.target.value);
+                  if (reqCancelError) setReqCancelError('');
+                }}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+              />
+              {reqCancelError && <p className="text-[11px] text-rose-600 font-semibold mt-1">{reqCancelError}</p>}
+            </div>
+            <div className="pt-2 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => setReqCancelItem(null)}
+                className="min-h-[42px] px-4 py-2 border border-slate-300 text-slate-700 font-semibold rounded-xl text-xs hover:bg-slate-50 cursor-pointer"
+              >
+                Kembali
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!reqCancelReason.trim()) {
+                    setReqCancelError('Alasan pengajuan wajib diisi.');
+                    return;
+                  }
+                  const res = requestCancellationOrSuspension(reqCancelItem.id, reqCancelJenis, reqCancelReason);
+                  if (res.success) {
+                    setReqCancelItem(null);
+                    setReqCancelReason('');
+                  } else {
+                    setReqCancelError(res.message);
+                  }
+                }}
+                className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition shadow-md cursor-pointer"
+              >
+                Kirim Usulan
+              </button>
+            </div>
           </div>
         </div>
       )}

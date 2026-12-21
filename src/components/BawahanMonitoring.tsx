@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Users, Calendar, AlertCircle, CheckCircle, Clock, Shield, Search, Eye } from 'lucide-react';
+import { isPendingStatus, isOfficiallySuspended } from '../utils/approvalUtils';
 
 interface BawahanProps {
   setSelectedPermohonanId: (id: string) => void;
@@ -67,7 +68,8 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {filteredSubordinates.map(sub => {
           const subRequests = permohonanList.filter(p => p.pegawaiId === sub.id);
-          const pendingSubRequests = subRequests.filter(p => p.status.startsWith('MENUNGGU'));
+          const pendingSubRequests = subRequests.filter(p => isPendingStatus(p));
+          const suspendedSubRequests = subRequests.filter(p => isOfficiallySuspended(p));
           const activeApprovedLeaves = subRequests.filter(p => p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN');
           const kuota = sub.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 };
           const sisaKuota = kuota.tahunIni + kuota.tahunLalu - kuota.terpakai;
@@ -111,6 +113,12 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
                     <div className="p-2 bg-emerald-50 text-emerald-800 text-xs rounded-xl border border-emerald-100 flex items-center gap-2">
                       <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
                       Tidak ada permohonan pending
+                    </div>
+                  )}
+                  {suspendedSubRequests.length > 0 && (
+                    <div className="p-2 bg-orange-50 text-orange-900 text-[11px] rounded-xl border border-orange-200 flex items-center gap-1.5 font-semibold">
+                      <AlertCircle className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                      {suspendedSubRequests.length} cuti ditangguhkan (hak cuti utuh)
                     </div>
                   )}
 

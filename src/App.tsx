@@ -16,6 +16,8 @@ import { RegistrasiAkun } from './components/RegistrasiAkun';
 import { SetupInstansi } from './components/SetupInstansi';
 import { BackupRestore } from './components/BackupRestore';
 import { UbahPassword } from './components/UbahPassword';
+import { NotificationCenter } from './components/NotificationCenter';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { ShieldAlert } from 'lucide-react';
 
 const AccessDeniedView: React.FC<{ setActiveTab: (tab: string) => void }> = ({ setActiveTab }) => {
@@ -68,25 +70,27 @@ function AppContent() {
         return <PengajuanCutiForm setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'persetujuan':
         if (!isApprover) return <AccessDeniedView setActiveTab={setActiveTab} />;
-        return <PersetujuanCuti />;
+        return <PersetujuanCuti initialSelectedId={selectedPermohonanId} />;
+      case 'notifikasi':
+        return <NotificationCenter setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'bawahan':
         if (!isApprover) return <AccessDeniedView setActiveTab={setActiveTab} />;
         return <BawahanMonitoring setSelectedPermohonanId={setSelectedPermohonanId} setActiveTab={setActiveTab} />;
       case 'plh_pimpinan':
         if (!isLeadership) return <AccessDeniedView setActiveTab={setActiveTab} />;
         return <PlhLeadershipManager />;
+      case 'rekap':
+        return <SuratCutiPrint selectedId={selectedPermohonanId} />;
       case 'pegawai':
       case 'setup_instansi':
       case 'backup_restore':
       case 'penomoran':
-      case 'rekap':
       case 'registrasi_akun':
         if (!isAdmin) return <AccessDeniedView setActiveTab={setActiveTab} />;
         if (activeTab === 'pegawai') return <PegawaiCRUD />;
         if (activeTab === 'setup_instansi') return <SetupInstansi />;
         if (activeTab === 'backup_restore') return <BackupRestore />;
         if (activeTab === 'penomoran') return <AdminNumberingSettings />;
-        if (activeTab === 'rekap') return <SuratCutiPrint selectedId={selectedPermohonanId} />;
         if (activeTab === 'registrasi_akun') return <RegistrasiAkun />;
         return <Dashboard setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'ubah_password':
@@ -100,22 +104,25 @@ function AppContent() {
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-800 antialiased selection:bg-amber-400 selection:text-slate-950 print:bg-white print:min-h-0 print:block print:p-0 print:m-0">
       
       {/* Top Fixed Navbar */}
-      <Navbar setActiveTab={setActiveTab} />
+      <Navbar setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />
 
       {/* Real-time Notification Banner */}
-      <NotificationToast />
+      <NotificationToast setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />
 
       {/* Main Layout Area */}
       <div className="flex-1 max-w-7xl w-full mx-auto flex flex-col md:flex-row print:block print:max-w-none print:w-full print:p-0 print:m-0">
         
-        {/* Navigation Sidebar */}
+        {/* Navigation Sidebar (Desktop >= md) */}
         <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} />
 
         {/* Main Content View Container */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto min-w-0 print:p-0 print:m-0 print:overflow-visible">
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 pb-24 md:pb-8 overflow-y-auto min-w-0 print:p-0 print:m-0 print:overflow-visible">
           {renderTabContent()}
         </main>
       </div>
+
+      {/* Compact Mobile Bottom Navigation Bar (< md) */}
+      <MobileBottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
 
     </div>
   );

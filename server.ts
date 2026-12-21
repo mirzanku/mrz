@@ -604,6 +604,103 @@ async function startServer() {
     }
   });
 
+  // Optional Tiered Notification Dispatch Hook (Email / WhatsApp / Webhook Gateway)
+  const isSafeWebhookUrl = (rawUrl?: string): boolean => {
+    if (!rawUrl) return false;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+      const host = parsed.hostname.toLowerCase();
+      // Block cloud metadata & loopback/private ranges unless explicitly localhost dev HTTP
+      if (host === '169.254.169.254' || host === 'metadata.google.internal' || host === '0.0.0.0') return false;
+      if (parsed.protocol === 'http:' && host !== 'localhost' && host !== '127.0.0.1') return false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  app.post('/api/notifications/dispatch', async (req, res) => {
+    const { event, receiver, notification, channels } = req.body || {};
+    if (!event || !notification?.judul || !receiver?.nama) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payload notifikasi tidak lengkap.'
+      });
+    }
+
+    const emailEnabled = Boolean(channels?.emailEnabled);
+    const whatsappEnabled = Boolean(channels?.whatsappEnabled);
+    const emailUrl = channels?.emailEndpointUrl || process.env.NOTIFICATION_EMAIL_WEBHOOK_URL || '';
+    const waUrl = channels?.whatsappWebhookUrl || process.env.NOTIFICATION_WA_WEBHOOK_URL || '';
+
+    const dispatched: { inApp: string; email: string; whatsapp: string } = {
+      inApp: 'terkirim',
+      email: emailEnabled ? 'siaga' : 'nonaktif',
+      whatsapp: whatsappEnabled ? 'siaga' : 'nonaktif'
+    };
+
+    const notes: string[] = [];
+
+    const sendWebhook = async (url: string, label: string, bodyObj: Record<string, any>) => {
+      if (!isSafeWebhookUrl(url)) {
+        notes.push(`${label}: URL webhook belum diisi atau harus menggunakan https://.`);
+        return 'siaga';
+      }
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(bodyObj),
+          signal: controller.signal
+        });
+        clearTimeout(timer);
+        if (resp.ok) {
+          notes.push(`${label}: berhasil dikirim ke gateway.`);
+          return 'terkirim';
+        }
+        notes.push(`${label}: gateway merespon status ${resp.status}.`);
+        return 'gagal';
+      } catch (err: any) {
+        notes.push(`${label}: tidak terjangkau (${err?.message || 'timeout'}).`);
+        return 'gagal';
+      }
+    };
+
+    if (emailEnabled) {
+      dispatched.email = await sendWebhook(emailUrl, 'Email', {
+        channel: 'email',
+        event,
+        to: receiver.email || '',
+        receiverName: receiver.nama,
+        subject: `[E-Cuti Dilmilti] ${notification.judul}`,
+        message: notification.pesan,
+        linkId: notification.linkId || null,
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    if (whatsappEnabled) {
+      dispatched.whatsapp = await sendWebhook(waUrl, 'WhatsApp', {
+        channel: 'whatsapp',
+        event,
+        phone: receiver.noHp || '',
+        receiverName: receiver.nama,
+        message: `*E-Cuti Dilmilti*\n*${notification.judul}*\n${notification.pesan}`,
+        linkId: notification.linkId || null,
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    return res.json({
+      success: true,
+      dispatched,
+      message: notes.length > 0 ? notes.join(' ') : 'Hook notifikasi tercatat (in-app aktif).'
+    });
+  });
+
   // Vite middleware for development
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

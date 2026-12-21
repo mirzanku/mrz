@@ -7,11 +7,23 @@ import {
   isAtasanProposedSuspension,
   isPendingUserAction,
   canUserApproveAtCurrentStage,
+  canUserProcessCancellationRequest,
+  hasActiveCancellationRequest,
+  isOfficiallySuspended,
+  getSuspensionMetadata,
+  isHrRole,
+  isKadilmiltiRole,
+  isApprovedFinal,
+  isQuotaCurrentlyDeducted,
   getReadableStatusLabel
 } from '../utils/approvalUtils';
-import { CheckSquare, ShieldCheck, Clock, UserCheck, Users, Send, CheckCircle2, Filter, AlertTriangle, Info } from 'lucide-react';
+import { CheckSquare, ShieldCheck, Clock, UserCheck, Users, Send, CheckCircle2, Filter, AlertTriangle, Info, History, Ban, RotateCcw, Edit3, X, ArrowLeft } from 'lucide-react';
 
-export const PersetujuanCuti: React.FC = () => {
+interface PersetujuanCutiProps {
+  initialSelectedId?: string;
+}
+
+export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelectedId }) => {
   const { 
     currentUser, 
     permohonanList, 
@@ -20,18 +32,34 @@ export const PersetujuanCuti: React.FC = () => {
     processHrVerification, 
     processAtasanLangsungApproval, 
     processKadilmiltiDecision,
+    processCancellationWorkflow,
+    hrAdminCancelOrCorrect,
+    atasanRecommendCancellation,
+    kadilmiltiRevokePermohonan,
     isCurrentUserPlhKadilmilti,
     isCurrentUserPlhWakadilmilti,
     isCurrentUserPlhAtasanLangsung
   } = useApp();
 
   const [selectedRequest, setSelectedRequest] = useState<PermohonanCuti | null>(null);
+  const [mobileView, setMobileView] = useState<'LIST' | 'DETAIL'>(initialSelectedId ? 'DETAIL' : 'LIST');
   const [keputusan, setKeputusan] = useState<'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK'>('SETUJU');
   const [catatan, setCatatan] = useState('');
   const [plhCatatan, setPlhCatatan] = useState('');
+  const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Cancellation workflow & role-based action states
+  const [cancelFlowNote, setCancelFlowNote] = useState('');
+  const [hrMode, setHrMode] = useState<'KOREKSI_CATATAN' | 'BATALKAN'>('KOREKSI_CATATAN');
+  const [hrReason, setHrReason] = useState('');
+  const [atasanCancelReason, setAtasanCancelReason] = useState('');
+  const [revokeResult, setRevokeResult] = useState<'DIBATALKAN' | 'DITANGGUHKAN'>('DIBATALKAN');
+  const [revokeReason, setRevokeReason] = useState('');
 
   // Role authority check
-  const isHighLevelRole = currentUser.role === 'ADMIN' || currentUser.role === 'HR' || currentUser.role === 'HR_DILMIL' || currentUser.role === 'HR_DILMILTOR' || currentUser.role === 'KADILMILTI' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR';
+  const isUserHr = isHrRole(currentUser.role);
+  const isUserKadilmilti = isKadilmiltiRole(currentUser.role);
+  const isHighLevelRole = currentUser.role === 'ADMIN' || isUserHr || isUserKadilmilti;
 
   // Filter scope state
   const [filterScope, setFilterScope] = useState<'PENDING_MY_LEVEL' | 'DIRECT_SUBORDINATES' | 'ALL'>('PENDING_MY_LEVEL');
@@ -89,7 +117,22 @@ export const PersetujuanCuti: React.FC = () => {
       setKeputusan('SETUJU');
     }
     setCatatan('');
+    setCancelFlowNote('');
+    setHrReason('');
+    setAtasanCancelReason('');
+    setRevokeReason('');
+    setHrMode(isApprovedFinal(currentActive) ? 'KOREKSI_CATATAN' : 'BATALKAN');
   }, [currentActive?.id]);
+
+  // Select request automatically when navigated from notification center/bell/toast
+  useEffect(() => {
+    if (!initialSelectedId) return;
+    const matched = permohonanList.find(p => p.id === initialSelectedId);
+    if (matched) {
+      setSelectedRequest(matched);
+      setMobileView('DETAIL');
+    }
+  }, [initialSelectedId, permohonanList]);
 
   // Helper: Get supervisor name of applicant
   const getAtasanNama = (pegawaiId: string) => {
@@ -155,6 +198,31 @@ export const PersetujuanCuti: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {actionFeedback && (
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+            actionFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {actionFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            {actionFeedback.text}
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionFeedback(null)}
+            className="opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       
       {/* Top Banner Header */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
@@ -199,7 +267,7 @@ export const PersetujuanCuti: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         
         {/* Left Column (1 col): List of Applications & Filter Tabs */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[700px]">
+        <div className={`${mobileView === 'DETAIL' ? 'hidden lg:flex' : 'flex'} bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex-col max-h-[72vh] lg:max-h-none lg:h-[700px]`}>
           
           {/* Filter Scope Control Buttons */}
           <div className="p-3 bg-[#023e8a] text-white space-y-2">
@@ -273,7 +341,10 @@ export const PersetujuanCuti: React.FC = () => {
                 return (
                   <div
                     key={item.id}
-                    onClick={() => setSelectedRequest(item)}
+                    onClick={() => {
+                      setSelectedRequest(item);
+                      setMobileView('DETAIL');
+                    }}
                     className={`p-4 transition cursor-pointer hover:bg-slate-50 ${isSelected ? 'bg-amber-50/80 border-l-4 border-amber-500' : ''}`}
                   >
                     <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
@@ -316,7 +387,16 @@ export const PersetujuanCuti: React.FC = () => {
         </div>
 
         {/* Right Column (2 cols): Inspection & Approval Desk */}
-        <div className="lg:col-span-2 space-y-6">
+        <div className={`${mobileView === 'LIST' ? 'hidden lg:block' : 'block'} lg:col-span-2 space-y-4 sm:space-y-6`}>
+          <button
+            type="button"
+            onClick={() => setMobileView('LIST')}
+            className="lg:hidden w-full min-h-[42px] px-4 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-800 flex items-center justify-center gap-2 shadow-xs cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4 text-[#023e8a]" />
+            <span>Kembali ke Daftar Permohonan ({displayList.length})</span>
+          </button>
+
           {!currentActive ? (
             <div className="bg-white p-12 rounded-2xl border border-slate-200 text-center text-slate-400 text-xs">
               Pilih permohonan di sebelah kiri untuk melihat rincian dan memproses persetujuan.
@@ -325,7 +405,7 @@ export const PersetujuanCuti: React.FC = () => {
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               
               {/* Request Header */}
-              <div className="p-5 bg-[#023e8a] text-white flex items-center justify-between">
+              <div className="p-4 sm:p-5 bg-[#023e8a] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <span className="text-[10px] uppercase font-mono text-amber-400 font-bold block">{currentActive.nomorSurat}</span>
                   <h3 className="text-lg font-bold text-slate-100 mt-0.5">{currentActive.namaPegawai}</h3>
@@ -359,7 +439,7 @@ export const PersetujuanCuti: React.FC = () => {
                     <span className="text-slate-400 block font-medium">Lama Cuti</span>
                     <strong className="text-amber-600 text-sm">{currentActive.jumlahHari} Hari Kerja ({formatDDMMYYYY(currentActive.tanggalMulai)} s/d {formatDDMMYYYY(currentActive.tanggalSelesai)})</strong>
                   </div>
-                  <div className="col-span-2">
+                  <div className="md:col-span-2">
                     <span className="text-slate-400 block font-medium">Pelaksana Harian (Plh) Ditunjuk</span>
                     {currentActive.plhNama ? (
                       <div className="mt-1 p-2 bg-amber-50 rounded-lg border border-amber-200 flex items-center justify-between">
@@ -381,7 +461,7 @@ export const PersetujuanCuti: React.FC = () => {
                       <span className="text-slate-500 italic block mt-0.5">Tidak menunjuk Plh.</span>
                     )}
                   </div>
-                  <div className="col-span-2">
+                  <div className="md:col-span-2">
                     <span className="text-slate-400 block font-medium">Alasan Cuti</span>
                     <p className="text-slate-800 font-normal italic mt-0.5 bg-white p-2.5 rounded-lg border border-slate-200">
                       "{currentActive.alasanCuti}"
@@ -533,14 +613,14 @@ export const PersetujuanCuti: React.FC = () => {
                         onChange={e => setPlhCatatan(e.target.value)}
                         className="flex-1 px-3 py-1.5 bg-indigo-900/80 border border-indigo-700 rounded-lg text-xs text-white placeholder-indigo-400 focus:outline-none"
                       />
-                      <div className="flex gap-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
                         <button
                           type="button"
                           onClick={() => {
                             processPlhApproval(currentActive.id, true, plhCatatan);
-                            alert('Konfirmasi bersedia menjadi Plh berhasil dikirim!');
+                            setActionFeedback({ type: 'success', text: 'Konfirmasi bersedia menjadi Plh berhasil dikirim!' });
                           }}
-                          className="px-4 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs transition font-bold"
+                          className="w-full sm:w-auto min-h-[44px] px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-xs transition cursor-pointer"
                         >
                           ✓ Bersedia Menjadi Plh
                         </button>
@@ -548,9 +628,9 @@ export const PersetujuanCuti: React.FC = () => {
                           type="button"
                           onClick={() => {
                             processPlhApproval(currentActive.id, false, plhCatatan);
-                            alert('Penolakan penunjukan Plh berhasil dikirim.');
+                            setActionFeedback({ type: 'success', text: 'Penolakan penunjukan Plh berhasil dikirim.' });
                           }}
-                          className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg text-xs transition font-bold"
+                          className="w-full sm:w-auto min-h-[44px] px-3 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-xs transition cursor-pointer"
                         >
                           ✕ Tidak Bersedia
                         </button>
@@ -637,7 +717,7 @@ export const PersetujuanCuti: React.FC = () => {
                       </span>
                       <button
                         type="submit"
-                        className="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+                        className="w-full sm:w-auto min-h-[44px] px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-2 shrink-0 cursor-pointer"
                       >
                         <CheckCircle2 className="w-4 h-4" />
                         {isAwaitingKadilmilti(currentActive)
@@ -696,6 +776,269 @@ export const PersetujuanCuti: React.FC = () => {
                           : 'Permohonan cuti ini ditangguhkan oleh pejabat berwenang.'}
                       </p>
                     )}
+
+                    {currentActive.status === 'DIBATALKAN' && (
+                      <p className="text-xs text-rose-300 leading-relaxed font-bold">
+                        🚫 <strong>Permohonan Dibatalkan</strong>: {currentActive.alasanBatal || 'Permohonan telah dibatalkan.'}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Metadata Penangguhan (Menegaskan Hak Cuti Tetap Utuh) */}
+                {(isOfficiallySuspended(currentActive) || isAtasanProposedSuspension(currentActive) || currentActive.metadataPenangguhan) && (() => {
+                  const meta = getSuspensionMetadata(currentActive);
+                  return (
+                    <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="font-bold text-amber-900 flex items-center gap-1.5">
+                          <AlertTriangle className="w-4 h-4 text-amber-600" />
+                          Metadata Penangguhan Cuti
+                        </h4>
+                        <span className="bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full">
+                          ✓ Hak Cuti Utuh (Tidak Terpotong)
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-amber-900">
+                        Tahun Hak Cuti: <strong>N ({meta.tahunHakCuti})</strong> / N-1 ({meta.tahunN1 ?? meta.tahunHakCuti - 1}) • Catatan: "{meta.catatanPenangguhan}"
+                      </p>
+                      {(meta.diusulkanOlehNama || meta.disahkanOlehNama) && (
+                        <p className="text-[10.5px] text-amber-800">
+                          {meta.diusulkanOlehNama ? `Diusulkan: ${meta.diusulkanOlehNama}` : ''}
+                          {meta.diusulkanOlehNama && meta.disahkanOlehNama ? ' • ' : ''}
+                          {meta.disahkanOlehNama ? `Disahkan: ${meta.disahkanOlehNama}${meta.tanggalPengesahan ? ` (${meta.tanggalPengesahan})` : ''}` : ''}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Banner Rekomendasi Pembatalan dari Atasan Langsung */}
+                {currentActive.rekomendasiBatalAtasan && (
+                  <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-900 space-y-1">
+                    <p className="font-bold flex items-center gap-1.5">
+                      <Ban className="w-4 h-4 text-rose-600 shrink-0" />
+                      Rekomendasi Pembatalan dari Atasan Langsung ({currentActive.rekomendasiBatalAtasan.namaPegawai})
+                    </p>
+                    <p className="text-[11px]">
+                      Alasan: "{currentActive.rekomendasiBatalAtasan.alasan}" ({currentActive.rekomendasiBatalAtasan.tanggalAction})
+                    </p>
+                  </div>
+                )}
+
+                {/* Panel Usulan Pembatalan / Penangguhan Pasca-Persetujuan */}
+                {currentActive.pengajuanPembatalan && (
+                  <div className="p-4 bg-orange-50 border border-orange-300 rounded-xl space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-orange-900 flex items-center gap-1.5">
+                        <RotateCcw className="w-4 h-4 text-orange-700" />
+                        Usulan {currentActive.pengajuanPembatalan.jenis} Pasca-Persetujuan
+                      </h4>
+                      <span className="bg-orange-200 text-orange-950 text-[10px] font-bold px-2.5 py-0.5 rounded-full">
+                        {currentActive.pengajuanPembatalan.tahap.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-orange-900">
+                      Diajukan oleh <strong>{currentActive.pengajuanPembatalan.diajukanOlehNama}</strong> ({currentActive.pengajuanPembatalan.tanggalPengajuan}): "{currentActive.pengajuanPembatalan.alasan}"
+                    </p>
+
+                    {canUserProcessCancellationRequest(currentActive, currentUser, pegawaiList, plhFlags) && (
+                      <div className="space-y-2 pt-2 border-t border-orange-200">
+                        <label className="block text-[11px] font-bold text-orange-900">
+                          Catatan / Alasan Keputusan <span className="text-rose-600">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={cancelFlowNote}
+                          onChange={e => setCancelFlowNote(e.target.value)}
+                          placeholder="Wajib isi alasan/catatan sebelum menyetujui atau menolak usulan..."
+                          className="w-full px-3 py-2 bg-white border border-orange-300 rounded-xl text-xs focus:ring-2 focus:ring-orange-500 focus:outline-none"
+                        />
+                        <div className="flex flex-wrap gap-2 justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = processCancellationWorkflow(currentActive.id, false, cancelFlowNote);
+                              setActionFeedback({ type: res.success ? 'success' : 'error', text: res.message });
+                              if (res.success) setCancelFlowNote('');
+                            }}
+                            className="px-3.5 py-1.5 bg-slate-700 hover:bg-slate-800 text-white font-bold rounded-xl text-[11px] transition cursor-pointer"
+                          >
+                            Tolak Usulan (Cuti Tetap Berlaku)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = processCancellationWorkflow(currentActive.id, true, cancelFlowNote);
+                              setActionFeedback({ type: res.success ? 'success' : 'error', text: res.message });
+                              if (res.success) setCancelFlowNote('');
+                            }}
+                            className="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-700 text-white font-bold rounded-xl text-[11px] transition cursor-pointer"
+                          >
+                            {currentActive.pengajuanPembatalan.tahap === 'MENUNGGU_KADILMILTI'
+                              ? `Sahkan ${currentActive.pengajuanPembatalan.jenis} & Pulihkan Kuota`
+                              : 'Setujui & Teruskan'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Atasan Langsung: Rekomendasi / Usulan Pembatalan saat Tahap Pertimbangan */}
+                {currentActive.status === 'MENUNGGU_ATASAN_LANGSUNG' &&
+                  canUserApproveCurrentActive(currentActive) &&
+                  (currentUser.role === 'ATASAN_LANGSUNG' || isSubordinateOfCurrentUser(currentActive.pegawaiId) || isCurrentUserPlhAtasanLangsung || isCurrentUserPlhWakadilmilti) && (
+                  <div className="p-4 bg-rose-50/70 border border-rose-200 rounded-xl space-y-2.5 text-xs">
+                    <h4 className="font-bold text-rose-900 flex items-center gap-1.5">
+                      <Ban className="w-4 h-4 text-rose-600" />
+                      Rekomendasi / Usulan Pembatalan (Atasan Langsung)
+                    </h4>
+                    <p className="text-[11px] text-rose-800">
+                      Jika ada kepentingan dinas mendesak, Atasan Langsung dapat mengusulkan pembatalan dengan alasan wajib untuk diputuskan Kadilmilti.
+                    </p>
+                    <input
+                      type="text"
+                      value={atasanCancelReason}
+                      onChange={e => setAtasanCancelReason(e.target.value)}
+                      placeholder="Alasan rekomendasi pembatalan (wajib)..."
+                      className="w-full px-3 py-2 bg-white border border-rose-300 rounded-xl text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = atasanRecommendCancellation(currentActive.id, atasanCancelReason);
+                          setActionFeedback({ type: res.success ? 'success' : 'error', text: res.message });
+                          if (res.success) setAtasanCancelReason('');
+                        }}
+                        className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-[11px] transition cursor-pointer"
+                      >
+                        Kirim Rekomendasi Pembatalan ke Kadilmilti
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* HR / Admin: Koreksi atau Pembatalan Administratif */}
+                {(isUserHr || currentUser.role === 'ADMIN') && currentActive.status !== 'DIBATALKAN' && (
+                  <div className="p-4 bg-slate-50 border border-slate-300 rounded-xl space-y-2.5 text-xs">
+                    <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
+                      <Edit3 className="w-4 h-4 text-[#023e8a]" />
+                      Aksi Koreksi / Pembatalan Administratif (HR)
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <select
+                        value={hrMode}
+                        onChange={e => setHrMode(e.target.value as 'KOREKSI_CATATAN' | 'BATALKAN')}
+                        className="px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold focus:outline-none"
+                      >
+                        <option value="KOREKSI_CATATAN">Catat Koreksi Administratif</option>
+                        {!isApprovedFinal(currentActive) && (
+                          <option value="BATALKAN">Pembatalan Administratif Berkas</option>
+                        )}
+                      </select>
+                      <input
+                        type="text"
+                        value={hrReason}
+                        onChange={e => setHrReason(e.target.value)}
+                        placeholder="Alasan koreksi/pembatalan administratif (wajib)..."
+                        className="sm:col-span-2 px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] text-slate-500">
+                        Tindakan dicatat permanen di Audit Trail beserta identitas petugas &amp; alasan.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = hrAdminCancelOrCorrect(currentActive.id, hrReason, hrMode);
+                          setActionFeedback({ type: res.success ? 'success' : 'error', text: res.message });
+                          if (res.success) setHrReason('');
+                        }}
+                        className="px-4 py-1.5 bg-[#023e8a] hover:bg-[#012f6c] text-white font-bold rounded-xl text-[11px] transition shrink-0 cursor-pointer"
+                      >
+                        Simpan ke Audit Trail
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Kadilmilti / Plh Kadilmilti / Admin: Pencabutan / Pembatalan / Penangguhan Resmi */}
+                {(isUserKadilmilti || isCurrentUserPlhKadilmilti || currentUser.role === 'ADMIN') &&
+                  (isApprovedFinal(currentActive) || hasActiveCancellationRequest(currentActive) || isAwaitingKadilmilti(currentActive)) && (
+                  <div className="p-4 bg-rose-950/95 text-white border border-rose-700 rounded-xl space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-rose-200 flex items-center gap-1.5">
+                        <Ban className="w-4 h-4 text-rose-300" />
+                        Pencabutan / Pembatalan Resmi (Pejabat Berwenang)
+                      </h4>
+                      {isQuotaCurrentlyDeducted(currentActive) && (
+                        <span className="text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 px-2 py-0.5 rounded-full">
+                          Saldo +{currentActive.jumlahHari} hari akan dikembalikan atomik
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <select
+                        value={revokeResult}
+                        onChange={e => setRevokeResult(e.target.value as 'DIBATALKAN' | 'DITANGGUHKAN')}
+                        className="px-3 py-2 bg-rose-900 border border-rose-700 rounded-xl text-xs font-bold text-white focus:outline-none"
+                      >
+                        <option value="DIBATALKAN">Tetapkan: DIBATALKAN</option>
+                        <option value="DITANGGUHKAN">Tetapkan: DITANGGUHKAN RESMI</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={revokeReason}
+                        onChange={e => setRevokeReason(e.target.value)}
+                        placeholder="Alasan pencabutan/pembatalan resmi (wajib)..."
+                        className="sm:col-span-2 px-3 py-2 bg-rose-900/80 border border-rose-700 rounded-xl text-xs text-white placeholder-rose-300/70 focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = kadilmiltiRevokePermohonan(currentActive.id, revokeResult, revokeReason);
+                          setActionFeedback({ type: res.success ? 'success' : 'error', text: res.message });
+                          if (res.success) setRevokeReason('');
+                        }}
+                        className="px-4 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-[11px] transition cursor-pointer"
+                      >
+                        Terapkan Pencabutan Resmi
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Audit Trail Terstruktur */}
+                {currentActive.auditTrail && currentActive.auditTrail.length > 0 && (
+                  <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-2.5">
+                    <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                      <History className="w-4 h-4 text-[#023e8a]" />
+                      Audit Trail Perubahan &amp; Pembatalan ({currentActive.auditTrail.length})
+                    </h4>
+                    <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                      {[...currentActive.auditTrail].reverse().map(entry => (
+                        <div key={entry.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-0.5">
+                          <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-slate-900">
+                            <span>{entry.aksi}</span>
+                            <span className="text-[10px] font-mono text-slate-500">{entry.waktu}</span>
+                          </div>
+                          <p className="text-slate-600">
+                            Oleh: <strong>{entry.namaPegawai}</strong> ({entry.role}) • Alasan: "{entry.alasan}"
+                          </p>
+                          {(entry.statusSebelum || entry.statusSesudah || entry.dampakKuota) && (
+                            <p className="text-[10px] text-slate-500">
+                              {entry.statusSebelum && entry.statusSesudah ? `Status: ${entry.statusSebelum} → ${entry.statusSesudah}` : ''}
+                              {entry.dampakKuota ? ` • Kuota: ${entry.dampakKuota}` : ''}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 

@@ -84,6 +84,47 @@ export type KategoriCutiSakit =
   | 'KEGUGURAN' 
   | 'KECELAKAAN_TUGAS';
 
+export type JenisAksiPembatalan = 'PEMBATALAN' | 'PENANGGUHAN';
+
+export interface AuditTrailEntry {
+  id: string;
+  waktu: string;
+  olehPegawaiId: string;
+  namaPegawai: string;
+  jabatan: string;
+  role: Role;
+  aksi: string;
+  alasan: string;
+  statusSebelum?: string;
+  statusSesudah?: string;
+  dampakKuota?: string;
+}
+
+export interface PengajuanPembatalan {
+  id: string;
+  jenis: JenisAksiPembatalan;
+  alasan: string;
+  diajukanOlehId: string;
+  diajukanOlehNama: string;
+  diajukanOlehRole: Role;
+  tanggalPengajuan: string;
+  tahap: 'MENUNGGU_VERIFIKASI_HR' | 'MENUNGGU_ATASAN_LANGSUNG' | 'MENUNGGU_KADILMILTI' | 'DISETUJUI' | 'DITOLAK';
+  verifikasiHr?: TanggapanApproval;
+  rekomendasiAtasan?: TanggapanApproval;
+  keputusanKadilmilti?: TanggapanApproval;
+}
+
+export interface MetadataPenangguhan {
+  tahunHakCuti: number;
+  tahunN1?: number;
+  catatanPenangguhan: string;
+  diusulkanOlehNama?: string;
+  disahkanOlehNama?: string;
+  tanggalPengesahan?: string;
+  kuotaTerpotong: boolean; // Always false for suspended leave
+  sumber?: 'ATASAN_LANGSUNG' | 'KADILMILTI' | 'HR' | 'PEMOHON';
+}
+
 export interface PermohonanCuti {
   id: string;
   nomorSurat: string;
@@ -129,7 +170,30 @@ export interface PermohonanCuti {
   persetujuanAtasanLangsung?: TanggapanApproval;
   keputusanKadilmilti?: TanggapanApproval;
   alasanBatal?: string;
+
+  // Atomic quota deduction flag & structured cancellation/suspension metadata (optional for backward compatibility)
+  kuotaSudahDipotong?: boolean;
+  metadataPenangguhan?: MetadataPenangguhan;
+  pengajuanPembatalan?: PengajuanPembatalan;
+  rekomendasiBatalAtasan?: {
+    olehPegawaiId: string;
+    namaPegawai: string;
+    jabatan: string;
+    alasan: string;
+    tanggalAction: string;
+  };
+  auditTrail?: AuditTrailEntry[];
 }
+
+export type NotificationEventKey =
+  | 'PENGAJUAN_BARU_HR'
+  | 'LOLOS_HR_ATASAN'
+  | 'SIAP_KADILMILTI'
+  | 'TANGGUHKAN_KE_KADILMILTI'
+  | 'KEPUTUSAN_PEMOHON'
+  | 'PEMBATALAN_CUTI'
+  | 'KONFIRMASI_PLH'
+  | 'USULAN_PEMBATALAN';
 
 export interface NotificationItem {
   id: string;
@@ -140,6 +204,32 @@ export interface NotificationItem {
   tanggal: string;
   dibaca: boolean;
   linkId?: string; // PermohonanCuti ID
+  targetTab?: string; // e.g. 'persetujuan', 'rekap', 'dashboard'
+  event?: NotificationEventKey;
+  kanalTerkirim?: Array<'in-app' | 'email' | 'whatsapp'>;
+}
+
+export interface NotificationChannelConfig {
+  inAppEnabled: boolean;
+  emailEnabled: boolean;
+  emailEndpointUrl: string;
+  whatsappEnabled: boolean;
+  whatsappWebhookUrl: string;
+  events: Record<NotificationEventKey, boolean>;
+}
+
+export interface NotificationDispatchLog {
+  id: string;
+  waktu: string;
+  event: NotificationEventKey;
+  penerimaNama: string;
+  penerimaId: string;
+  judul: string;
+  linkId?: string;
+  inApp: 'terkirim' | 'nonaktif';
+  email: 'terkirim' | 'siaga' | 'gagal' | 'nonaktif';
+  whatsapp: 'terkirim' | 'siaga' | 'gagal' | 'nonaktif';
+  catatan: string;
 }
 
 export interface LogAktivitas {

@@ -1,35 +1,61 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { PermohonanCuti, Pegawai } from '../types';
-import { Printer, Search, FileText, Check, ShieldCheck, Layers, Ban, X, CheckCircle2 } from 'lucide-react';
+import { PermohonanCuti, Pegawai, JenisAksiPembatalan } from '../types';
+import { Printer, Search, ShieldCheck, Ban, X, CheckCircle2, AlertTriangle, RotateCcw } from 'lucide-react';
 import { getLokasiTanggalFormatted, formatIndonesianDate, formatDDMMYYYY } from '../utils/dateUtils';
+import {
+  isHrRole,
+  isKadilmiltiRole,
+  isOfficiallySuspended,
+  hasActiveCancellationRequest,
+  canApplicantCancelDirectly,
+  canApplicantRequestCancellation,
+  isQuotaCurrentlyDeducted,
+  getSuspensionMetadata,
+  getDocumentWatermarkInfo,
+  getReadableStatusLabel
+} from '../utils/approvalUtils';
 
 interface PrintProps {
   selectedId?: string;
 }
 
 export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
-  const { currentUser, permohonanList, pegawaiList, plhDelegations, instansiConfig, cancelPermohonan } = useApp();
-  
+  const {
+    currentUser,
+    permohonanList,
+    pegawaiList,
+    plhDelegations,
+    instansiConfig,
+    cancelPermohonan,
+    requestCancellationOrSuspension
+  } = useApp();
+
   const [cancelModalItem, setCancelModalItem] = useState<PermohonanCuti | null>(null);
   const [cancelReasonInput, setCancelReasonInput] = useState('');
+  const [cancelError, setCancelError] = useState('');
 
+  const [requestCancelModalItem, setRequestCancelModalItem] = useState<PermohonanCuti | null>(null);
+  const [requestCancelJenis, setRequestCancelJenis] = useState<JenisAksiPembatalan>('PEMBATALAN');
+  const [requestCancelReason, setRequestCancelReason] = useState('');
+  const [requestCancelError, setRequestCancelError] = useState('');
+  const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  
-  const isAdminOrHR = currentUser.role === 'ADMIN' || currentUser.role === 'HR' || currentUser.role === 'KADILMILTI';
+  const isAdminOrHR =
+    currentUser.role === 'ADMIN' ||
+    isHrRole(currentUser.role) ||
+    isKadilmiltiRole(currentUser.role);
   const mySubordinateIds = pegawaiList.filter(p => p.atasanLangsungId === currentUser.id).map(p => p.id);
   const isAtasan = currentUser.role === 'ATASAN_LANGSUNG' || mySubordinateIds.length > 0;
 
   // Filter requests according to user's authority scope
   const availablePermohonan = permohonanList.filter(p => {
     if (isAdminOrHR) {
-      return true; // HR/Admin/Kadilmilti see all requests
+      return true;
     }
     if (isAtasan) {
-      // Atasan sees requests from their direct subordinates, plus their own requests, or where designated Plh
       return mySubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id;
     }
-    // Standard Pegawai: strictly only their own requests or designated Plh
     return p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id;
   });
 
@@ -37,7 +63,15 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeDocView, setActiveDocView] = useState<'ALL' | 'FORMULIR' | 'SURAT_RESMI'>('ALL');
 
-  const activePermohonan = permohonanList.find(p => p.id === activePermohonanId) || availablePermohonan[0];
+  useEffect(() => {
+    if (selectedId && availablePermohonan.some(p => p.id === selectedId)) {
+      setActivePermohonanId(selectedId);
+    } else if (!availablePermohonan.some(p => p.id === activePermohonanId)) {
+      setActivePermohonanId(availablePermohonan[0]?.id || '');
+    }
+  }, [selectedId, availablePermohonan, activePermohonanId]);
+
+  const activePermohonan = availablePermohonan.find(p => p.id === activePermohonanId) || availablePermohonan[0];
 
   const kadilmiltiDefinitif = pegawaiList.find(p => p.role === 'KADILMILTI') || pegawaiList.find(p => p.id === 'P001');
 
@@ -285,10 +319,9 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
   const initialN2 = kuotaCuti.tahunSebelumnya ?? 0;
 
   const usedTotal = kuotaCuti.terpakai ?? 0;
-  const isApprovedStatus = activePermohonan.status === 'DISETUJUI' || activePermohonan.status === 'DISETUJUI_DENGAN_PERUBAHAN';
 
-  // Used days before this request was approved (if already approved, usedTotal includes current request)
-  const terpakaiSebelum = isApprovedStatus
+  // Used days before this request was approved (if currently deducted, usedTotal includes current request)
+  const terpakaiSebelum = isQuotaCurrentlyDeducted(activePermohonan)
     ? Math.max(0, usedTotal - activePermohonan.jumlahHari)
     : usedTotal;
 
@@ -330,15 +363,59 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
     (kadilmiltiApproval?.keputusan === 'SETUJU' || kadilmiltiApproval?.keputusan === 'SETUJU_PERUBAHAN') ||
     (!kadilmiltiApproval?.keputusan && (activePermohonan.status === 'DISETUJUI' || activePermohonan.status === 'DISETUJUI_DENGAN_PERUBAHAN'));
 
-  const isOwnCancellablePermohonan = 
-    activePermohonan.pegawaiId === currentUser.id && 
-    activePermohonan.status === 'MENUNGGU_VERIFIKASI_HR';
+  const isOwnCancellablePermohonan = canApplicantCancelDirectly(activePermohonan, currentUser.id);
+  const isOwnRequestCancelAllowed = canApplicantRequestCancellation(activePermohonan, currentUser.id);
+  const isSuspendedDoc = isOfficiallySuspended(activePermohonan);
+  const suspensionMeta = isSuspendedDoc ? getSuspensionMetadata(activePermohonan) : null;
+  const watermarkInfo = getDocumentWatermarkInfo(activePermohonan);
+
+  const renderWatermark = () => (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-30"
+    >
+      <div
+        className={`-rotate-24 border-4 border-dashed ${watermarkInfo.borderClass} px-8 py-4 rounded-2xl text-center backdrop-blur-[0.2px]`}
+      >
+        <p className={`text-3xl sm:text-5xl font-black tracking-[0.2em] uppercase ${watermarkInfo.colorClass}`}>
+          {watermarkInfo.text}
+        </p>
+        <p className={`text-[10px] sm:text-xs font-bold tracking-[0.18em] uppercase mt-1 ${watermarkInfo.colorClass}`}>
+          {watermarkInfo.subtext}
+        </p>
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
-      
+      {actionFeedback && (
+        <div
+          className={`print:hidden px-4 py-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+            actionFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {actionFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            {actionFeedback.text}
+          </span>
+          <button
+            onClick={() => setActionFeedback(null)}
+            className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Top Controls Bar (Hidden when printing) */}
-      <div className="print:hidden bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="print:hidden bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-full mb-1">
             <ShieldCheck className="w-3.5 h-3.5" />
@@ -346,45 +423,65 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
           </div>
           <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
             <Printer className="w-6 h-6 text-amber-600" />
-            Cetak Dokumen Resmi Permohonan & Surat Izin Cuti
+            {isSuspendedDoc
+              ? 'Cetak Formulir & Berita Acara Penangguhan Cuti'
+              : 'Cetak Dokumen Resmi Permohonan & Surat Izin Cuti'}
           </h2>
           <p className="text-xs text-slate-500">
-            Cetak persis sesuai dengan format Anak Lampiran 1.b Peraturan BKN No. 24/2017 dan Surat Izin Cuti Resmi Dilmilti.
+            Dokumen dilengkapi watermark status resmi ({getReadableStatusLabel(activePermohonan)}).
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex bg-slate-100 p-1 rounded-xl text-xs font-bold text-slate-700">
             <button
               onClick={() => setActiveDocView('ALL')}
-              className={`px-3 py-1.5 rounded-lg transition ${activeDocView === 'ALL' ? 'bg-white text-slate-900 shadow' : 'hover:text-slate-900'}`}
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${activeDocView === 'ALL' ? 'bg-white text-slate-900 shadow' : 'hover:text-slate-900'}`}
             >
               Semua (2 Halaman)
             </button>
             <button
               onClick={() => setActiveDocView('FORMULIR')}
-              className={`px-3 py-1.5 rounded-lg transition ${activeDocView === 'FORMULIR' ? 'bg-white text-slate-900 shadow' : 'hover:text-slate-900'}`}
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${activeDocView === 'FORMULIR' ? 'bg-white text-slate-900 shadow' : 'hover:text-slate-900'}`}
             >
               Page 1: Formulir BKN
             </button>
             <button
               onClick={() => setActiveDocView('SURAT_RESMI')}
-              className={`px-3 py-1.5 rounded-lg transition ${activeDocView === 'SURAT_RESMI' ? 'bg-white text-slate-900 shadow' : 'hover:text-slate-900'}`}
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${activeDocView === 'SURAT_RESMI' ? 'bg-white text-slate-900 shadow' : 'hover:text-slate-900'}`}
             >
-              Page 2: Surat Cuti
+              {isSuspendedDoc ? 'Page 2: Berita Acara Penangguhan' : 'Page 2: Surat Cuti'}
             </button>
           </div>
 
-
-
           {isOwnCancellablePermohonan && (
             <button
-              onClick={() => setCancelModalItem(activePermohonan)}
-              className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold px-4 py-2.5 rounded-xl text-xs shadow-sm flex items-center gap-1.5 transition shrink-0"
-              title="Batalkan permohonan cuti ini (Sisa cuti tidak berkurang)"
+              onClick={() => {
+                setCancelError('');
+                setCancelReasonInput('');
+                setCancelModalItem(activePermohonan);
+              }}
+              className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold px-4 py-2.5 rounded-xl text-xs shadow-sm flex items-center gap-1.5 transition shrink-0 cursor-pointer"
+              title="Batalkan permohonan cuti ini sebelum keputusan final"
             >
               <Ban className="w-4 h-4 text-rose-600" />
               Batalkan Pengajuan
+            </button>
+          )}
+
+          {isOwnRequestCancelAllowed && (
+            <button
+              onClick={() => {
+                setRequestCancelError('');
+                setRequestCancelReason('');
+                setRequestCancelJenis('PEMBATALAN');
+                setRequestCancelModalItem(activePermohonan);
+              }}
+              className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-bold px-4 py-2.5 rounded-xl text-xs shadow-sm flex items-center gap-1.5 transition shrink-0 cursor-pointer"
+              title="Ajukan pembatalan atau penangguhan cuti yang sudah disetujui"
+            >
+              <RotateCcw className="w-4 h-4 text-amber-700" />
+              Ajukan Pembatalan / Penangguhan
             </button>
           )}
 
@@ -397,6 +494,20 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
           </button>
         </div>
       </div>
+
+      {hasActiveCancellationRequest(activePermohonan) && activePermohonan.pengajuanPembatalan && (
+        <div className="print:hidden bg-orange-50 border border-orange-200 rounded-xl p-3.5 text-xs text-orange-900 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold">
+              Pengajuan {activePermohonan.pengajuanPembatalan.jenis} Pasca-Persetujuan Sedang Berjalan
+            </p>
+            <p className="text-[11px] text-orange-800 mt-0.5">
+              Tahap saat ini: <strong>{activePermohonan.pengajuanPembatalan.tahap.replace(/_/g, ' ')}</strong> • Alasan: "{activePermohonan.pengajuanPembatalan.alasan}"
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Filter Selector Bar for Screen */}
       <div className="print:hidden bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-center gap-3">
@@ -424,7 +535,7 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
           >
             {filteredRequests.map(p => (
               <option key={p.id} value={p.id} className="bg-white text-slate-900">
-                {p.nomorSurat} — {p.namaPegawai} ({(p.status || '').replace(/_/g, ' ')})
+                {p.nomorSurat} — {p.namaPegawai} ({getReadableStatusLabel(p)})
               </option>
             ))}
           </select>
@@ -432,12 +543,14 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
       </div>
 
       {/* PRINT PAPER CONTAINER */}
-      <div className="space-y-12 print:space-y-0 text-slate-900 font-serif leading-tight">        {/* ========================================================================= */}
+      <div className="space-y-12 print:space-y-0 text-slate-900 font-serif leading-tight">
+        {/* ========================================================================= */}
         {/* PAGE 1: FORMULIR PERMINTAAN DAN PEMBERIAN CUTI (BKN NO 24/2017)           */}
         {/* ========================================================================= */}
         {(activeDocView === 'ALL' || activeDocView === 'FORMULIR') && (
-          <div className="print-page-1 bg-white p-4 md:p-6 rounded-2xl border border-slate-300 shadow-xl max-w-4xl mx-auto print:p-0 print:border-none print:shadow-none print:m-0 print:max-w-none print:rounded-none">
-            
+          <div className="print-page-1 relative overflow-hidden bg-white p-4 md:p-6 rounded-2xl border border-slate-300 shadow-xl max-w-4xl mx-auto print:p-0 print:border-none print:shadow-none print:m-0 print:max-w-none print:rounded-none">
+            {renderWatermark()}
+
             {/* Kop Surat Resmi Dilmilti V Makassar */}
             <div className="flex items-center gap-4 border-b-2 border-double border-slate-900 pb-2 mb-2">
               <div 
@@ -873,11 +986,12 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
         )}
 
         {/* ========================================================================= */}
-        {/* PAGE 2: SURAT CUTI TAHUNAN RESMI (LEMBAR SURAT IZIN CUTI)                 */}
+        {/* PAGE 2: SURAT IZIN CUTI / BERITA ACARA PENANGGUHAN RESMI                  */}
         {/* ========================================================================= */}
         {(activeDocView === 'ALL' || activeDocView === 'SURAT_RESMI') && (
-          <div className="print-page-2 bg-white p-6 md:p-10 rounded-2xl border border-slate-300 shadow-xl max-w-4xl mx-auto print:p-0 print:border-none print:shadow-none print:m-0 print:max-w-none print:rounded-none">
-            
+          <div className="print-page-2 relative overflow-hidden bg-white p-6 md:p-10 rounded-2xl border border-slate-300 shadow-xl max-w-4xl mx-auto print:p-0 print:border-none print:shadow-none print:m-0 print:max-w-none print:rounded-none">
+            {renderWatermark()}
+
             {/* Kop Surat Resmi Dilmilti V Makassar */}
             <div className="flex items-center gap-4 border-b-2 border-double border-slate-900 pb-2.5 mb-5">
               <div 
@@ -907,6 +1021,143 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
               </div>
             </div>
 
+            {isSuspendedDoc && suspensionMeta ? (
+              <>
+                {/* Title Surat / Berita Acara Penangguhan */}
+                <div className="text-center my-5 font-sans">
+                  <h1 className="font-bold text-[16px] tracking-wide uppercase border-b border-slate-900 inline-block pb-0.5">
+                    SURAT / BERITA ACARA PENANGGUHAN {cutiDetails.label.toUpperCase()}
+                  </h1>
+                  <p className="text-[13px] font-bold font-mono mt-0.5">
+                    Nomor : {activePermohonan.nomorSurat}
+                  </p>
+                </div>
+
+                {/* Body Berita Acara Penangguhan */}
+                <div className="space-y-4 font-sans text-[13px] leading-relaxed">
+                  <p>
+                    1. Berdasarkan pertimbangan kepentingan dinas serta ketentuan Peraturan BKN Nomor 7 Tahun 2021 jo. Peraturan BKN Nomor 24 Tahun 2017, dengan ini ditetapkan <strong>PENANGGUHAN</strong> atas permohonan {cutiDetails.label.toLowerCase()} dari:
+                  </p>
+
+                  <table className="w-full text-[13px] ml-4">
+                    <tbody>
+                      <tr>
+                        <td className="w-56 py-0.5 font-semibold">Nama</td>
+                        <td className="w-4">:</td>
+                        <td className="font-bold text-slate-900">{activePermohonan.namaPegawai}</td>
+                      </tr>
+                      <tr>
+                        <td className="py-0.5 font-semibold">Pangkat / NRP / NIP</td>
+                        <td>:</td>
+                        <td className="font-mono">{activePermohonan.pangkatGolongan} / {activePermohonan.nipNrp}</td>
+                      </tr>
+                      <tr>
+                        <td className="py-0.5 font-semibold">Jabatan</td>
+                        <td>:</td>
+                        <td>{activePermohonan.jabatan}</td>
+                      </tr>
+                      <tr>
+                        <td className="py-0.5 font-semibold">Satuan Organisasi</td>
+                        <td>:</td>
+                        <td className="font-bold">{activePermohonan.unitBagian || 'Pengadilan Militer Tinggi V Makassar'}</td>
+                      </tr>
+                      <tr>
+                        <td className="py-0.5 font-semibold">Jenis Cuti Ditangguhkan</td>
+                        <td>:</td>
+                        <td>{cutiDetails.label} ({numberToWords(activePermohonan.jumlahHari)} hari kerja)</td>
+                      </tr>
+                      <tr>
+                        <td className="py-0.5 font-semibold">Jadwal Semula</td>
+                        <td>:</td>
+                        <td>{formatIndonesianDate(activePermohonan.tanggalMulai)} s/d {formatIndonesianDate(activePermohonan.tanggalSelesai)}</td>
+                      </tr>
+                      <tr>
+                        <td className="py-0.5 font-semibold">Tahun Hak Cuti</td>
+                        <td>:</td>
+                        <td className="font-bold">Tahun N ({suspensionMeta.tahunHakCuti}) / N-1 ({suspensionMeta.tahunN1 ?? suspensionMeta.tahunHakCuti - 1})</td>
+                      </tr>
+                      <tr>
+                        <td className="py-0.5 font-semibold">Status Hak Cuti</td>
+                        <td>:</td>
+                        <td className="font-bold text-emerald-800">UTUH / TIDAK TERPOTONG SEBAGAI CUTI TERPAKAI</td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  <div className="border border-slate-900 rounded-lg p-3 bg-amber-50/40 space-y-1.5">
+                    <p className="font-bold uppercase text-[11.5px] tracking-wide">2. Dasar & Catatan Penangguhan :</p>
+                    <p className="italic text-slate-900">"{suspensionMeta.catatanPenangguhan}"</p>
+                    {suspensionMeta.diusulkanOlehNama && (
+                      <p className="text-[11.5px] text-slate-700">
+                        Diusulkan oleh Atasan Langsung: <strong>{suspensionMeta.diusulkanOlehNama}</strong>
+                      </p>
+                    )}
+                    {suspensionMeta.disahkanOlehNama && (
+                      <p className="text-[11.5px] text-slate-700">
+                        Disahkan oleh Pejabat Berwenang: <strong>{suspensionMeta.disahkanOlehNama}</strong>
+                        {suspensionMeta.tanggalPengesahan ? ` (${suspensionMeta.tanggalPengesahan})` : ''}
+                      </p>
+                    )}
+                  </div>
+
+                  <p>
+                    3. Sesuai ketentuan kepegawaian, hak {cutiDetails.label.toLowerCase()} Tahun <strong>{suspensionMeta.tahunHakCuti}</strong> sebanyak <strong>{numberToWords(activePermohonan.jumlahHari)} hari kerja</strong> tetap tersimpan utuh dan dapat diajukan kembali atau diakumulasikan sesuai regulasi yang berlaku setelah kepentingan dinas selesai.
+                  </p>
+                  <p>
+                    4. Demikian Surat / Berita Acara Penangguhan Cuti ini dibuat untuk dapat digunakan sebagaimana mestinya.
+                  </p>
+                </div>
+
+                {/* Signature & Tembusan Berita Acara Penangguhan */}
+                <div className="mt-10 grid grid-cols-2 text-[13px] font-sans">
+                  <div className="space-y-1 font-semibold">
+                    <p className="font-bold text-slate-900">Tembusan :</p>
+                    <p>1. Dirjen Badilmiltun MA RI</p>
+                    <p>2. Kadilmiltama</p>
+                    <p>3. Kasubbag Kepegawaian &amp; Ortala</p>
+                    <p>4. Pegawai yang bersangkutan</p>
+                  </div>
+
+                  <div className="text-center relative min-h-[120px] flex flex-col justify-between items-center">
+                    <div>
+                      <p>Ditetapkan di Makassar</p>
+                      <p>Pada tanggal {formatIndonesianDate(activePermohonan.keputusanKadilmilti?.tanggalAction || activePermohonan.tanggalPengajuan)}</p>
+                      <p className="font-bold mt-0.5 text-[13px]">{kadilmiltiTitle}</p>
+                    </div>
+
+                    <div className="relative my-1 text-center w-full">
+                      {(instansiConfig.stempelUrl || kadilmiltiObj?.stempelDigitalUrl) && (
+                        <img
+                          src={instansiConfig.stempelUrl || kadilmiltiObj?.stempelDigitalUrl}
+                          alt="Cap Stempel Dinas"
+                          className="absolute object-contain pointer-events-none mix-blend-multiply opacity-85 z-20"
+                          style={{
+                            top: `${instansiConfig.stempel2Top ?? -40}px`,
+                            left: `${instansiConfig.stempel2Left ?? 8}px`,
+                            height: `${instansiConfig.stempel2Scale ?? 104}px`,
+                            width: `${instansiConfig.stempel2Scale ?? 104}px`
+                          }}
+                        />
+                      )}
+                      {kadilmiltiObj?.ttdDigitalUrl && (
+                        <img
+                          src={kadilmiltiObj.ttdDigitalUrl}
+                          alt={`TTD ${kadilmiltiNama}`}
+                          className="absolute left-1/2 -translate-x-1/2 w-auto max-w-[240px] object-contain pointer-events-none mix-blend-multiply opacity-95 z-10"
+                          style={{
+                            top: `${instansiConfig.kadilmiltiSig2Top ?? -40}px`,
+                            height: `${instansiConfig.kadilmiltiSig2Scale ?? 96}px`
+                          }}
+                        />
+                      )}
+                      <p className="font-bold underline text-[12.5px] relative z-0">{kadilmiltiNama}</p>
+                      <p className="font-mono text-[11px] font-bold text-slate-800 relative z-0">{kadilmiltiPangkatNrp}</p>
+                    </div>
+                  </div>
+                </div>
+              </>
+            ) : (
+            <>
             {/* Title Surat */}
             <div className="text-center my-5 font-sans">
               <h1 className="font-bold text-[16px] tracking-wide uppercase border-b border-slate-900 inline-block pb-0.5">
@@ -1062,13 +1313,15 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
                 </div>
               </div>
             </div>
+            </>
+            )}
 
           </div>
         )}
 
       </div>
 
-      {/* Modal Konfirmasi Pembatalan Cuti */}
+      {/* Modal Konfirmasi Pembatalan Cuti (Sebelum Keputusan Final) */}
       {cancelModalItem && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200 print:hidden">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
@@ -1082,9 +1335,9 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
                   <p className="text-xs text-slate-500">Nomor: {cancelModalItem.nomorSurat}</p>
                 </div>
               </div>
-              <button 
-                onClick={() => setCancelModalItem(null)} 
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg transition"
+              <button
+                onClick={() => setCancelModalItem(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1096,41 +1349,146 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
                 Ketentuan Pembatalan Cuti:
               </p>
               <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-800">
-                <li>Status pengajuan akan diubah menjadi <strong className="text-rose-800 uppercase">Dibatalkan Pemohon</strong>.</li>
-                <li><strong>Sisa kuota cuti Anda tidak akan berkurang</strong> (kuota utuh kembali/tetap utuh).</li>
+                <li>Hanya dapat dilakukan sebelum keputusan final Kadilmilti.</li>
+                <li>Alasan pembatalan wajib diisi dan tercatat pada audit trail.</li>
+                <li><strong>Sisa kuota cuti Anda tetap utuh / tidak berkurang.</strong></li>
               </ul>
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-700">Alasan Pembatalan (Opsional):</label>
+              <label className="block text-xs font-bold text-slate-700">
+                Alasan Pembatalan <span className="text-rose-600">*</span>
+              </label>
               <textarea
                 value={cancelReasonInput}
-                onChange={(e) => setCancelReasonInput(e.target.value)}
+                onChange={(e) => {
+                  setCancelReasonInput(e.target.value);
+                  if (cancelError) setCancelError('');
+                }}
                 placeholder="Masukkan alasan Anda membatalkan pengajuan cuti ini..."
                 rows={3}
                 className="w-full text-xs p-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-rose-500 focus:outline-none"
               />
+              {cancelError && <p className="text-[11px] text-rose-600 font-semibold">{cancelError}</p>}
             </div>
 
             <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setCancelModalItem(null)}
-                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition"
+                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  cancelPermohonan(cancelModalItem.id, cancelReasonInput || 'Dibatalkan oleh pegawai pemohon.');
-                  setCancelModalItem(null);
-                  setCancelReasonInput('');
+                  if (!cancelReasonInput.trim()) {
+                    setCancelError('Alasan pembatalan wajib diisi.');
+                    return;
+                  }
+                  const res = cancelPermohonan(cancelModalItem.id, cancelReasonInput);
+                  setActionFeedback({ type: res.success ? 'success' : 'error', text: res.message });
+                  if (res.success) {
+                    setCancelModalItem(null);
+                    setCancelReasonInput('');
+                  } else {
+                    setCancelError(res.message);
+                  }
                 }}
-                className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-md transition flex items-center gap-1.5"
+                className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
               >
                 <Ban className="w-3.5 h-3.5" />
                 Ya, Batalkan Cuti Ini
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Ajukan Pembatalan / Penangguhan (Setelah Disetujui) */}
+      {requestCancelModalItem && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200 print:hidden">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5 text-amber-700">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 flex items-center justify-center font-bold">
+                  <RotateCcw className="w-5 h-5 text-amber-700" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-base">Ajukan Pembatalan / Penangguhan</h3>
+                  <p className="text-xs text-slate-500">Nomor: {requestCancelModalItem.nomorSurat}</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setRequestCancelModalItem(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-[11px] text-blue-900 leading-relaxed">
+              Karena izin cuti sudah disetujui, usulan ini akan masuk ke alur persetujuan berjenjang (<strong>HR → Atasan Langsung → Kadilmilti</strong>). Hak cuti dikembalikan secara atomik setelah disahkan.
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700">Jenis Pengajuan</label>
+              <select
+                value={requestCancelJenis}
+                onChange={(e) => setRequestCancelJenis(e.target.value as JenisAksiPembatalan)}
+                className="w-full text-xs p-2.5 border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
+              >
+                <option value="PEMBATALAN">Pembatalan Cuti</option>
+                <option value="PENANGGUHAN">Penangguhan Cuti (Hak Cuti Tetap Utuh)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700">
+                Alasan Pengajuan <span className="text-rose-600">*</span>
+              </label>
+              <textarea
+                value={requestCancelReason}
+                onChange={(e) => {
+                  setRequestCancelReason(e.target.value);
+                  if (requestCancelError) setRequestCancelError('');
+                }}
+                placeholder="Jelaskan alasan pembatalan atau penangguhan cuti..."
+                rows={3}
+                className="w-full text-xs p-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
+              />
+              {requestCancelError && <p className="text-[11px] text-rose-600 font-semibold">{requestCancelError}</p>}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setRequestCancelModalItem(null)}
+                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!requestCancelReason.trim()) {
+                    setRequestCancelError('Alasan pengajuan wajib diisi.');
+                    return;
+                  }
+                  const res = requestCancellationOrSuspension(requestCancelModalItem.id, requestCancelJenis, requestCancelReason);
+                  setActionFeedback({ type: res.success ? 'success' : 'error', text: res.message });
+                  if (res.success) {
+                    setRequestCancelModalItem(null);
+                    setRequestCancelReason('');
+                  } else {
+                    setRequestCancelError(res.message);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Kirim Usulan
               </button>
             </div>
           </div>

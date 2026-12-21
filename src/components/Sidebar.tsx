@@ -14,7 +14,8 @@ import {
   UserPlus,
   Building2,
   Database,
-  KeyRound
+  KeyRound,
+  Bell
 } from 'lucide-react';
 import { isPendingUserAction } from '../utils/approvalUtils';
 
@@ -28,6 +29,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
     currentUser,
     permohonanList,
     pegawaiList,
+    notifications,
     logout,
     isCurrentUserPlhKadilmilti,
     isCurrentUserPlhWakadilmilti,
@@ -41,6 +43,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
       isCurrentUserPlhWakadilmilti,
       isCurrentUserPlhAtasanLangsung
     })
+  ).length;
+
+  const unreadNotifCount = notifications.filter(
+    n => n.pegawaiId === currentUser.id && !n.dibaca
   ).length;
 
   const cutiMenuItems = [
@@ -62,6 +68,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
       icon: CheckSquare,
       badge: pendingCount,
       roles: ['HR', 'HR_DILMIL', 'HR_DILMILTOR', 'ATASAN_LANGSUNG', 'KADILMILTI', 'KADILMIL', 'KADILMILTOR', 'ADMIN']
+    },
+    {
+      id: 'notifikasi',
+      label: 'Pusat Notifikasi',
+      icon: Bell,
+      badge: unreadNotifCount,
+      roles: ['ADMIN', 'HR', 'HR_DILMIL', 'HR_DILMILTOR', 'KADILMILTI', 'KADILMIL', 'KADILMILTOR', 'ATASAN_LANGSUNG', 'PEGAWAI']
     },
     {
       id: 'bawahan',
@@ -122,7 +135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
   const filteredCutiItems = cutiMenuItems.filter(item => item.roles.includes(currentUser.role));
 
   return (
-    <aside className="w-64 bg-white border-r border-slate-200 shrink-0 min-h-[calc(100vh-4rem)] p-4 flex flex-col justify-between text-slate-700 print:hidden overflow-y-auto shadow-sm">
+    <aside className="hidden md:flex w-64 bg-white border-r border-slate-200 shrink-0 min-h-[calc(100vh-4rem)] p-4 flex-col justify-between text-slate-700 print:hidden overflow-y-auto shadow-sm">
       <div className="space-y-6">
         
         {/* User Status Card */}

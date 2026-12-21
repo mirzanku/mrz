@@ -9,7 +9,14 @@ import {
   TanggapanApproval,
   PlhDelegation,
   NumberingFormatConfig,
-  InstansiConfig
+  InstansiConfig,
+  AuditTrailEntry,
+  JenisAksiPembatalan,
+  MetadataPenangguhan,
+  PengajuanPembatalan,
+  NotificationEventKey,
+  NotificationChannelConfig,
+  NotificationDispatchLog
 } from '../types';
 import { 
   INITIAL_PEGAWAI, 
@@ -20,6 +27,14 @@ import {
   INITIAL_INSTANSI_CONFIG 
 } from '../data/initialData';
 import { generateNomorSurat } from '../utils/numbering';
+import {
+  isHrRole,
+  isKadilmiltiRole,
+  isApprovedFinal,
+  isPendingStatus,
+  isQuotaCurrentlyDeducted,
+  hasActiveCancellationRequest
+} from '../utils/approvalUtils';
 import {
   DbSyncConfig,
   DbConnectionStatus,
@@ -37,6 +52,11 @@ import {
   deletePlhDelegationFromMySQL,
   syncConfigToMySQL
 } from '../services/apiService';
+import {
+  loadNotificationConfig,
+  saveNotificationConfig,
+  dispatchTieredNotification
+} from '../services/notificationService';
 
 interface AppContextType {
   currentUser: Pegawai;
@@ -90,11 +110,21 @@ interface AppContextType {
   processHrVerification: (permohonanId: string, keputusan: 'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK', catatan: string) => void;
   processAtasanLangsungApproval: (permohonanId: string, keputusan: 'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK', catatan: string) => void;
   processKadilmiltiDecision: (permohonanId: string, keputusan: 'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK', catatan: string) => void;
-  cancelPermohonan: (permohonanId: string, alasanBatal?: string) => void;
+  cancelPermohonan: (permohonanId: string, alasanBatal?: string) => { success: boolean; message: string };
+  requestCancellationOrSuspension: (permohonanId: string, jenis: JenisAksiPembatalan, alasan: string) => { success: boolean; message: string };
+  processCancellationWorkflow: (permohonanId: string, disetujui: boolean, catatan: string) => { success: boolean; message: string };
+  hrAdminCancelOrCorrect: (permohonanId: string, alasan: string, mode: 'BATALKAN' | 'KOREKSI_CATATAN') => { success: boolean; message: string };
+  atasanRecommendCancellation: (permohonanId: string, alasan: string) => { success: boolean; message: string };
+  kadilmiltiRevokePermohonan: (permohonanId: string, hasil: 'DIBATALKAN' | 'DITANGGUHKAN', alasan: string) => { success: boolean; message: string };
   
   // Notifications
+  notificationConfig: NotificationChannelConfig;
+  notificationDispatchLogs: NotificationDispatchLog[];
+  updateNotificationConfig: (patch: Partial<NotificationChannelConfig>) => void;
   markNotificationAsRead: (id: string) => void;
   markAllNotificationsAsRead: () => void;
+  deleteNotification: (id: string) => void;
+  testNotificationChannel: () => Promise<{ success: boolean; message: string }>;
 
   // Reset Data
   resetToDefaultData: () => void;
@@ -463,6 +493,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [activeToast, setActiveToast] = useState<NotificationItem | null>(null);
+  const [notificationConfig, setNotificationConfig] = useState<NotificationChannelConfig>(() => loadNotificationConfig());
+  const [notificationDispatchLogs, setNotificationDispatchLogs] = useState<NotificationDispatchLog[]>(() => {
+    return safeJsonParse<NotificationDispatchLog[]>('dilmilti_notification_logs', []);
+  });
 
   // Database Live Sync State
   const [dbSyncConfig, setDbSyncConfigState] = useState<DbSyncConfig>(() => getDbSyncConfig());
@@ -648,6 +682,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     localStorage.setItem('dilmilti_instansi_config', JSON.stringify(instansiConfig));
   }, [instansiConfig]);
+
+  useEffect(() => {
+    saveNotificationConfig(notificationConfig);
+  }, [notificationConfig]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('dilmilti_notification_logs', JSON.stringify(notificationDispatchLogs.slice(0, 60)));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [notificationDispatchLogs]);
+
+  const updateNotificationConfig = useCallback((patch: Partial<NotificationChannelConfig>) => {
+    setNotificationConfig(prev => ({
+      ...prev,
+      ...patch,
+      events: patch.events ? { ...prev.events, ...patch.events } : prev.events
+    }));
+  }, []);
 
   const updateNumberingConfig = (data: Partial<NumberingFormatConfig>) => {
     setNumberingConfig(prev => {
@@ -853,22 +907,96 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActivityLogs(prev => [newLog, ...prev]);
   };
 
-  // Helper function to send real-time notification
-  const sendNotification = (receiverId: string, judul: string, pesan: string, tipe: 'INFO' | 'SUCCESS' | 'WARNING' | 'DANGER', linkId?: string) => {
+  // Helper function to send real-time tiered notification (in-app + optional email/WhatsApp webhook)
+  const sendNotification = (
+    receiverId: string,
+    judul: string,
+    pesan: string,
+    tipe: 'INFO' | 'SUCCESS' | 'WARNING' | 'DANGER',
+    linkId?: string,
+    opts?: { event?: NotificationEventKey; targetTab?: string }
+  ) => {
+    const eventKey = opts?.event;
+    if (eventKey && notificationConfig.events && notificationConfig.events[eventKey] === false) {
+      return;
+    }
+
+    const receiver = pegawaiList.find(p => p.id === receiverId);
+    const waktu = new Date().toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' });
+    const kanalTerkirim: Array<'in-app' | 'email' | 'whatsapp'> = notificationConfig.inAppEnabled ? ['in-app'] : [];
+
     const newNotif: NotificationItem = {
       id: 'NOTIF-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
       pegawaiId: receiverId,
       judul,
       pesan,
       tipe,
-      tanggal: new Date().toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }),
+      tanggal: waktu,
       dibaca: false,
-      linkId
+      linkId,
+      event: eventKey,
+      targetTab: opts?.targetTab,
+      kanalTerkirim
     };
-    setNotifications(prev => [newNotif, ...prev]);
-    // Only show active toast on UI if notification belongs to currently logged in user
-    if (receiverId === currentUser.id) {
-      setActiveToast(newNotif);
+
+    if (notificationConfig.inAppEnabled) {
+      setNotifications(prev => [newNotif, ...prev]);
+      // Only show active toast on UI if notification belongs to currently logged in user
+      if (receiverId === currentUser.id) {
+        setActiveToast(newNotif);
+      }
+    }
+
+    const shouldDispatchExternal = Boolean(eventKey && (notificationConfig.emailEnabled || notificationConfig.whatsappEnabled));
+    const logId = 'DLOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+
+    if (eventKey) {
+      const initialLog: NotificationDispatchLog = {
+        id: logId,
+        waktu,
+        event: eventKey,
+        penerimaNama: receiver?.nama || receiverId,
+        penerimaId: receiverId,
+        judul,
+        linkId,
+        inApp: notificationConfig.inAppEnabled ? 'terkirim' : 'nonaktif',
+        email: notificationConfig.emailEnabled ? 'siaga' : 'nonaktif',
+        whatsapp: notificationConfig.whatsappEnabled ? 'siaga' : 'nonaktif',
+        catatan: shouldDispatchExternal
+          ? 'Mengirim ke kanal eksternal opsional...'
+          : 'Terkirim via kotak masuk in-app.'
+      };
+      setNotificationDispatchLogs(prev => [initialLog, ...prev].slice(0, 60));
+    }
+
+    if (shouldDispatchExternal && eventKey) {
+      dispatchTieredNotification({
+        event: eventKey,
+        receiver: {
+          id: receiverId,
+          nama: receiver?.nama || receiverId,
+          email: receiver?.email,
+          noHp: receiver?.noHp,
+          role: receiver?.role
+        },
+        notification: { judul, pesan, tipe, linkId },
+        config: notificationConfig
+      }).then(res => {
+        setNotificationDispatchLogs(prev => prev.map(entry => (
+          entry.id === logId
+            ? { ...entry, email: res.emailStatus, whatsapp: res.whatsappStatus, catatan: res.note }
+            : entry
+        )));
+        if (res.emailStatus === 'terkirim' || res.whatsappStatus === 'terkirim') {
+          setNotifications(prev => prev.map(n => {
+            if (n.id !== newNotif.id) return n;
+            const nextChannels = [...(n.kanalTerkirim || [])];
+            if (res.emailStatus === 'terkirim' && !nextChannels.includes('email')) nextChannels.push('email');
+            if (res.whatsappStatus === 'terkirim' && !nextChannels.includes('whatsapp')) nextChannels.push('whatsapp');
+            return { ...n, kanalTerkirim: nextChannels };
+          }));
+        }
+      }).catch(() => {});
     }
   };
 
@@ -914,6 +1042,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  // Helper: buat entri audit trail terstruktur
+  const createAuditEntry = (
+    aksi: string,
+    alasan: string,
+    statusSebelum?: string,
+    statusSesudah?: string,
+    dampakKuota?: string
+  ): AuditTrailEntry => ({
+    id: 'AUD-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+    waktu: new Date().toLocaleString('id-ID'),
+    olehPegawaiId: currentUser.id,
+    namaPegawai: currentUser.nama,
+    jabatan: currentUser.jabatan,
+    role: currentUser.role,
+    aksi,
+    alasan: alasan.trim(),
+    statusSebelum,
+    statusSesudah,
+    dampakKuota
+  });
+
+  // Helper: penyesuaian kuota cuti tahunan secara atomik di pegawaiList & currentUser
+  const adjustAnnualQuotaAtomically = (pegawaiId: string, deltaTerpakai: number) => {
+    if (deltaTerpakai === 0) return;
+    setPegawaiList(prev => prev.map(p => {
+      if (p.id === pegawaiId) {
+        return {
+          ...p,
+          kuotaCuti: {
+            ...p.kuotaCuti,
+            terpakai: Math.max(0, p.kuotaCuti.terpakai + deltaTerpakai)
+          }
+        };
+      }
+      return p;
+    }));
+    if (currentUser.id === pegawaiId) {
+      setCurrentUser(prev => ({
+        ...prev,
+        kuotaCuti: {
+          ...prev.kuotaCuti,
+          terpakai: Math.max(0, prev.kuotaCuti.terpakai + deltaTerpakai)
+        }
+      }));
+    }
+  };
+
+  // Helper: metadata penangguhan konsisten agar hak cuti tidak terpotong
+  const buildSuspensionMeta = (
+    p: PermohonanCuti,
+    sumber: 'ATASAN_LANGSUNG' | 'KADILMILTI' | 'HR' | 'PEMOHON',
+    catatan: string,
+    opts?: { diusulkanOlehNama?: string; disahkanOlehNama?: string; tanggalPengesahan?: string }
+  ): MetadataPenangguhan => {
+    const yearN = p.tanggalMulai ? new Date(p.tanggalMulai).getFullYear() : new Date().getFullYear();
+    return {
+      tahunHakCuti: p.metadataPenangguhan?.tahunHakCuti || yearN,
+      tahunN1: p.metadataPenangguhan?.tahunN1 ?? yearN - 1,
+      catatanPenangguhan: catatan.trim() || p.metadataPenangguhan?.catatanPenangguhan || 'Ditangguhkan demi kepentingan dinas.',
+      diusulkanOlehNama: opts?.diusulkanOlehNama ?? p.metadataPenangguhan?.diusulkanOlehNama ?? (p.persetujuanAtasanLangsung?.keputusan === 'TANGGUHKAN' ? p.persetujuanAtasanLangsung.namaPegawai : undefined),
+      disahkanOlehNama: opts?.disahkanOlehNama ?? p.metadataPenangguhan?.disahkanOlehNama,
+      tanggalPengesahan: opts?.tanggalPengesahan ?? p.metadataPenangguhan?.tanggalPengesahan,
+      kuotaTerpotong: false,
+      sumber
+    };
+  };
+
   // Submit Permohonan Cuti Baru oleh Pegawai
   const submitPermohonan = (data: Omit<PermohonanCuti, 'id' | 'nomorSurat' | 'status' | 'tanggalPengajuan'>) => {
     const nextCounter = numberingConfig.counterTerakhir + 1;
@@ -923,12 +1118,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Auto-update counter in config
     setNumberingConfig(prev => ({ ...prev, counterTerakhir: nextCounter }));
 
+    const initialAudit = createAuditEntry(
+      'Pengajuan Cuti Baru',
+      data.alasanCuti || 'Pengajuan cuti baru oleh pemohon',
+      'DRAFT',
+      'MENUNGGU_VERIFIKASI_HR',
+      data.jenisCuti === 'CUTI_TAHUNAN' ? 'Belum terpotong (menunggu keputusan final)' : 'Tidak memotong cuti tahunan'
+    );
+
     const newPermohonan: PermohonanCuti = {
       ...data,
       id: newId,
       nomorSurat,
       status: 'MENUNGGU_VERIFIKASI_HR',
-      tanggalPengajuan: new Date().toISOString().split('T')[0]
+      tanggalPengajuan: new Date().toISOString().split('T')[0],
+      kuotaSudahDipotong: false,
+      auditTrail: [initialAudit]
     };
 
     setPermohonanList(prev => [newPermohonan, ...prev]);
@@ -939,14 +1144,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // Notify HR / Petugas Cuti
-    const hrUsers = pegawaiList.filter(p => p.role === 'HR');
+    const hrUsers = pegawaiList.filter(p => isHrRole(p.role));
     hrUsers.forEach(hr => {
       sendNotification(
         hr.id,
         'Permohonan Cuti Baru Perlu Verifikasi',
         `Permohonan cuti baru (${newId}) diajukan oleh ${data.namaPegawai}. Mohon lakukan verifikasi kelengkapan berkas.`,
         'WARNING',
-        newId
+        newId,
+        { event: 'PENGAJUAN_BARU_HR', targetTab: 'persetujuan' }
       );
     });
 
@@ -956,7 +1162,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'Permohonan Cuti Berhasil Dikirim',
       `Permohonan cuti Anda dengan No. Surat ${nomorSurat} telah dikirim dan menunggu verifikasi Petugas HR.`,
       'INFO',
-      newId
+      newId,
+      { event: 'PENGAJUAN_BARU_HR', targetTab: 'dashboard' }
     );
 
     // Notify Designated Plh (Pelaksana Harian) if assigned
@@ -966,7 +1173,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         'Penunjukan Pelaksana Harian (Plh)',
         `Anda ditunjuk oleh ${data.namaPegawai} sebagai Pelaksana Harian (Plh) selama masa cuti ${data.tanggalMulai} s/d ${data.tanggalSelesai}.`,
         'WARNING',
-        newId
+        newId,
+        { event: 'KONFIRMASI_PLH', targetTab: 'persetujuan' }
       );
     }
   };
@@ -976,17 +1184,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const permohonan = permohonanList.find(p => p.id === permohonanId);
     if (!permohonan) return;
 
+    const finalCatatan = catatan || (disetujui ? 'Bersedia melaksanakan tugas harian sebagai Plh.' : 'Tidak bersedia.');
     const plhPersetujuan = {
       disetujui,
-      catatan: catatan || (disetujui ? 'Bersedia melaksanakan tugas harian sebagai Plh.' : 'Tidak bersedia.'),
+      catatan: finalCatatan,
       tanggalAction: new Date().toLocaleString('id-ID')
     };
+    const audit = createAuditEntry(
+      disetujui ? 'Konfirmasi Plh: Bersedia' : 'Konfirmasi Plh: Menolak',
+      finalCatatan,
+      permohonan.status,
+      permohonan.status,
+      'Tidak mengubah kuota cuti'
+    );
 
     setPermohonanList(prev => prev.map(p => {
       if (p.id === permohonanId) {
         return {
           ...p,
-          plhPersetujuan
+          plhPersetujuan,
+          auditTrail: [...(p.auditTrail || []), audit]
         };
       }
       return p;
@@ -1000,7 +1217,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       `Konfirmasi Plh: ${disetujui ? 'Bersedia' : 'Ditolak'}`,
       `${currentUser.nama} ${disetujui ? 'BERSEDIA' : 'TIDAK BERSEDIA'} menjadi Pelaksana Harian (Plh) selama Anda cuti. Catatan: ${catatan || '-'}`,
       disetujui ? 'SUCCESS' : 'DANGER',
-      permohonanId
+      permohonanId,
+      { event: 'KONFIRMASI_PLH', targetTab: 'dashboard' }
     );
   };
 
@@ -1040,12 +1258,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       nextStatus = 'DITOLAK';
     }
 
+    const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
+    const shouldRestore = wasDeducted && (nextStatus === 'DITANGGUHKAN' || nextStatus === 'DITOLAK');
+    if (shouldRestore) {
+      adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
+    }
+
+    const nextMeta = keputusan === 'TANGGUHKAN'
+      ? buildSuspensionMeta(permohonan, 'HR', catatan || 'Ditangguhkan pada tahap verifikasi administrasi HR.')
+      : permohonan.metadataPenangguhan;
+
+    const audit = createAuditEntry(
+      `Verifikasi HR: ${keputusan.replace(/_/g, ' ')}`,
+      catatan || `Hasil verifikasi administrasi: ${keputusan}`,
+      permohonan.status,
+      nextStatus,
+      shouldRestore
+        ? `Hak cuti dikembalikan +${permohonan.jumlahHari} hari`
+        : keputusan === 'TANGGUHKAN'
+        ? 'Hak cuti tetap utuh (tidak terpotong)'
+        : 'Tidak mengubah kuota cuti'
+    );
+
     setPermohonanList(prev => prev.map(p => {
       if (p.id === permohonanId) {
         return {
           ...p,
           status: nextStatus,
-          verifikasiHr: hrApproval
+          verifikasiHr: hrApproval,
+          kuotaSudahDipotong: shouldRestore ? false : p.kuotaSudahDipotong,
+          metadataPenangguhan: nextMeta,
+          auditTrail: [...(p.auditTrail || []), audit]
         };
       }
       return p;
@@ -1070,7 +1313,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       `Verifikasi HR: ${keputusan}`,
       `Permohonan Cuti (${permohonanId}) telah diverifikasi oleh Petugas HR (${currentUser.nama}) dengan status: ${nextStatus}. Catatan: ${catatan}`,
       keputusan === 'SETUJU' ? 'SUCCESS' : 'DANGER',
-      permohonanId
+      permohonanId,
+      { event: keputusan === 'SETUJU' || keputusan === 'SETUJU_PERUBAHAN' ? 'LOLOS_HR_ATASAN' : 'KEPUTUSAN_PEMOHON', targetTab: 'dashboard' }
     );
 
     // Notifications for next approver
@@ -1082,7 +1326,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'Permohonan Cuti Kadilmil Satker Membutuhkan Keputusan Kadilmilti',
           `Permohonan cuti dari Kepala Pengadilan Militer (${permohonan.namaPegawai}) telah diverifikasi oleh HR Satker (${currentUser.nama}) dan siap diputuskan oleh Kadilmilti V Makassar.`,
           'WARNING',
-          permohonanId
+          permohonanId,
+          { event: 'SIAP_KADILMILTI', targetTab: 'persetujuan' }
         );
       }
     } else if (nextStatus === 'MENUNGGU_ATASAN_LANGSUNG') {
@@ -1094,7 +1339,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'Permohonan Cuti Bawahan Membutuhkan Pertimbangan',
           `Bawahan Anda (${permohonan.namaPegawai}) mengajukan cuti (${permohonanId}). Telah lolos verifikasi HR dan menunggu pertimbangan Anda.`,
           'WARNING',
-          permohonanId
+          permohonanId,
+          { event: 'LOLOS_HR_ATASAN', targetTab: 'persetujuan' }
         );
       }
     }
@@ -1128,12 +1374,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       nextStatus = 'DITOLAK';
     }
 
+    const nextMeta = keputusan === 'TANGGUHKAN'
+      ? buildSuspensionMeta(
+          permohonan,
+          'ATASAN_LANGSUNG',
+          catatan || 'Usulan penangguhan oleh Atasan Langsung (menunggu pengesahan Kadilmilti).',
+          { diusulkanOlehNama: currentUser.nama }
+        )
+      : permohonan.metadataPenangguhan;
+
+    const audit = createAuditEntry(
+      `Pertimbangan ${isPlhAct ? 'Plh. Atasan Langsung' : 'Atasan Langsung'}: ${keputusan.replace(/_/g, ' ')}`,
+      catatan || `Pertimbangan atasan langsung: ${keputusan}`,
+      permohonan.status,
+      nextStatus,
+      keputusan === 'TANGGUHKAN' ? 'Hak cuti tetap utuh (menunggu keputusan final Kadilmilti)' : 'Belum memotong kuota cuti'
+    );
+
     setPermohonanList(prev => prev.map(p => {
       if (p.id === permohonanId) {
         return {
           ...p,
           status: nextStatus,
-          persetujuanAtasanLangsung: atasanApproval
+          persetujuanAtasanLangsung: atasanApproval,
+          metadataPenangguhan: nextMeta,
+          auditTrail: [...(p.auditTrail || []), audit]
         };
       }
       return p;
@@ -1160,7 +1425,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? `${isPlhAct ? 'Plh. Atasan Langsung' : 'Atasan Langsung Anda'} (${currentUser.nama}) mengusulkan PENANGGUHAN pada permohonan (${permohonanId}) dan meneruskannya ke Kadilmilti untuk keputusan final.`
         : `${isPlhAct ? 'Plh. Atasan Langsung' : 'Atasan Langsung Anda'} (${currentUser.nama}) telah memberikan pertimbangan pada permohonan (${permohonanId}). Status saat ini: ${nextStatus}.`,
       keputusan === 'SETUJU' || keputusan === 'SETUJU_PERUBAHAN' ? 'INFO' : keputusan === 'TANGGUHKAN' ? 'WARNING' : 'DANGER',
-      permohonanId
+      permohonanId,
+      { event: keputusan === 'TANGGUHKAN' ? 'TANGGUHKAN_KE_KADILMILTI' : keputusan === 'TOLAK' ? 'KEPUTUSAN_PEMOHON' : 'SIAP_KADILMILTI', targetTab: 'dashboard' }
     );
 
     // Notify Kadilmilti (Atasan Paling Tinggi) if forwarded to Stage 3
@@ -1176,7 +1442,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? `Permohonan cuti a.n. ${permohonan.namaPegawai} (${permohonanId}) diusulkan DITANGGUHKAN oleh Atasan Langsung dan menunggu pengesahan/keputusan final serta TTD Kadilmilti.`
             : `Permohonan cuti a.n. ${permohonan.namaPegawai} (${permohonanId}) telah disetujui Atasan Langsung dan siap diputuskan.`,
           'WARNING',
-          permohonanId
+          permohonanId,
+          { event: keputusan === 'TANGGUHKAN' ? 'TANGGUHKAN_KE_KADILMILTI' : 'SIAP_KADILMILTI', targetTab: 'persetujuan' }
         );
       }
     }
@@ -1188,6 +1455,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!permohonan) return;
 
     const isPlhAct = currentUser.role !== 'KADILMILTI' && isCurrentUserPlhKadilmilti;
+    const actionTime = new Date().toLocaleString('id-ID');
 
     const kadilmiltiApproval: TanggapanApproval = {
       olehPegawaiId: currentUser.id,
@@ -1198,7 +1466,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       level: 'KADILMILTI',
       keputusan,
       catatan,
-      tanggalAction: new Date().toLocaleString('id-ID')
+      tanggalAction: actionTime
     };
 
     let nextStatus: StatusPengajuan;
@@ -1212,13 +1480,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       nextStatus = 'DITOLAK';
     }
 
+    // Penyesuaian kuota cuti tahunan secara atomik (mencegah pemotongan / pengembalian ganda)
+    const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
+    const shouldBeDeducted = permohonan.jenisCuti === 'CUTI_TAHUNAN' && (nextStatus === 'DISETUJUI' || nextStatus === 'DISETUJUI_DENGAN_PERUBAHAN');
+    let nextQuotaFlag = wasDeducted;
+    let dampakKuota = 'Tidak mengubah kuota cuti';
+
+    if (shouldBeDeducted && !wasDeducted) {
+      adjustAnnualQuotaAtomically(permohonan.pegawaiId, permohonan.jumlahHari);
+      nextQuotaFlag = true;
+      dampakKuota = `Kuota cuti tahunan dipotong ${permohonan.jumlahHari} hari`;
+    } else if (!shouldBeDeducted && wasDeducted) {
+      adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
+      nextQuotaFlag = false;
+      dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari`;
+    } else if (nextStatus === 'DITANGGUHKAN') {
+      dampakKuota = 'Hak cuti tetap utuh (ditangguhkan, tidak terpotong)';
+    }
+
+    const nextMeta = nextStatus === 'DITANGGUHKAN'
+      ? buildSuspensionMeta(
+          permohonan,
+          'KADILMILTI',
+          catatan || permohonan.persetujuanAtasanLangsung?.catatan || 'Ditangguhkan resmi oleh Kadilmilti demi kepentingan dinas.',
+          {
+            disahkanOlehNama: currentUser.nama,
+            tanggalPengesahan: actionTime
+          }
+        )
+      : permohonan.metadataPenangguhan;
+
+    const audit = createAuditEntry(
+      `Keputusan Final ${isPlhAct ? 'Plh. Kadilmilti' : 'Kadilmilti'}: ${nextStatus.replace(/_/g, ' ')}`,
+      catatan || `Keputusan pejabat berwenang: ${nextStatus.replace(/_/g, ' ')}`,
+      permohonan.status,
+      nextStatus,
+      dampakKuota
+    );
+
     // Update Permohonan
     setPermohonanList(prev => prev.map(p => {
       if (p.id === permohonanId) {
         return {
           ...p,
           status: nextStatus,
-          keputusanKadilmilti: kadilmiltiApproval
+          keputusanKadilmilti: kadilmiltiApproval,
+          kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
+          metadataPenangguhan: nextMeta,
+          auditTrail: [...(p.auditTrail || []), audit]
         };
       }
       return p;
@@ -1235,59 +1544,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }).catch(() => {});
     }
 
-    // If approved, update user's leave balance terpakai (HANYA UNTUK CUTI TAHUNAN SESUAI PERATURAN BKN NO. 7/2021)
-    if (permohonan.jenisCuti === 'CUTI_TAHUNAN') {
-      if (nextStatus === 'DISETUJUI' || nextStatus === 'DISETUJUI_DENGAN_PERUBAHAN') {
-        if (permohonan.status !== 'DISETUJUI' && permohonan.status !== 'DISETUJUI_DENGAN_PERUBAHAN') {
-          setPegawaiList(prev => prev.map(p => {
-            if (p.id === permohonan.pegawaiId) {
-              return {
-                ...p,
-                kuotaCuti: {
-                  ...p.kuotaCuti,
-                  terpakai: p.kuotaCuti.terpakai + permohonan.jumlahHari
-                }
-              };
-            }
-            return p;
-          }));
-          if (currentUser.id === permohonan.pegawaiId) {
-            setCurrentUser(prev => ({
-              ...prev,
-              kuotaCuti: {
-                ...prev.kuotaCuti,
-                terpakai: prev.kuotaCuti.terpakai + permohonan.jumlahHari
-              }
-            }));
-          }
-        }
-      } else if ((permohonan.status === 'DISETUJUI' || permohonan.status === 'DISETUJUI_DENGAN_PERUBAHAN') && (nextStatus === 'DITOLAK' || nextStatus === 'DITANGGUHKAN')) {
-        // If was previously approved and now rejected/suspended, restore terpakai
-        const restoredCount = permohonan.jumlahHari;
-        setPegawaiList(prev => prev.map(p => {
-          if (p.id === permohonan.pegawaiId) {
-            return {
-              ...p,
-              kuotaCuti: {
-                ...p.kuotaCuti,
-                terpakai: Math.max(0, p.kuotaCuti.terpakai - restoredCount)
-              }
-            };
-          }
-          return p;
-        }));
-        if (currentUser.id === permohonan.pegawaiId) {
-          setCurrentUser(prev => ({
-            ...prev,
-            kuotaCuti: {
-              ...prev.kuotaCuti,
-              terpakai: Math.max(0, prev.kuotaCuti.terpakai - restoredCount)
-            }
-          }));
-        }
-      }
-    }
-
     addLog('Keputusan Kadilmilti', `${isPlhAct ? '[Plh. Kadilmilti] ' : ''}${currentUser.nama} memutuskan ${permohonanId}: ${nextStatus}`);
 
     // Notify Pemohon REAL-TIME!
@@ -1296,25 +1552,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       `KEPUTUSAN FINAL ${isPlhAct ? 'PLH. KADILMILTI' : 'KADILMILTI'}: ${(nextStatus || '').replace(/_/g, ' ')}`,
       nextStatus.includes('DISETUJUI')
         ? `Permohonan Cuti Anda (${permohonanId}) telah mendapatkan Keputusan Resmi dari ${isPlhAct ? 'Plh. Kepala Pengadilan Militer Tinggi' : 'Kepala Pengadilan Militer Tinggi'}. Surat Izin Cuti siap dicetak!`
+        : nextStatus === 'DITANGGUHKAN'
+        ? `Permohonan Cuti Anda (${permohonanId}) telah resmi DITANGGUHKAN oleh ${isPlhAct ? 'Plh. Kepala Pengadilan Militer Tinggi' : 'Kepala Pengadilan Militer Tinggi'}. Hak cuti Anda tetap utuh dan Berita Acara Penangguhan siap dicetak.`
         : `Permohonan Cuti Anda (${permohonanId}) telah diputuskan & ditandatangani oleh ${isPlhAct ? 'Plh. Kepala Pengadilan Militer Tinggi' : 'Kepala Pengadilan Militer Tinggi'} dengan status: ${(nextStatus || '').replace(/_/g, ' ')}.`,
       nextStatus.includes('DISETUJUI') ? 'SUCCESS' : nextStatus === 'DITANGGUHKAN' ? 'WARNING' : 'DANGER',
-      permohonanId
+      permohonanId,
+      { event: 'KEPUTUSAN_PEMOHON', targetTab: nextStatus.includes('DISETUJUI') || nextStatus === 'DITANGGUHKAN' ? 'rekap' : 'dashboard' }
     );
   };
 
-  // Pembatalan Permohonan Cuti oleh Pemohon
-  const cancelPermohonan = (permohonanId: string, alasanBatal?: string) => {
+  // Pembatalan Permohonan Cuti oleh Pemohon (HANYA sebelum keputusan final!)
+  const cancelPermohonan = (permohonanId: string, alasanBatal?: string): { success: boolean; message: string } => {
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan) return;
+    if (!permohonan) return { success: false, message: 'Permohonan tidak ditemukan.' };
+
+    const cleanReason = (alasanBatal || '').trim();
+    if (!cleanReason) {
+      return { success: false, message: 'Alasan pembatalan wajib diisi.' };
+    }
+
+    if (isApprovedFinal(permohonan) || permohonan.keputusanKadilmilti) {
+      return {
+        success: false,
+        message: 'Permohonan yang sudah mendapat keputusan final tidak dapat dibatalkan langsung. Gunakan fitur Ajukan Pembatalan / Penangguhan.'
+      };
+    }
+
+    if (!isPendingStatus(permohonan)) {
+      return { success: false, message: 'Permohonan ini sudah berstatus final dan tidak dapat dibatalkan.' };
+    }
 
     const previousStatus = permohonan.status;
+    const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
+    if (wasDeducted) {
+      adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
+    }
+
+    const audit = createAuditEntry(
+      'Pembatalan Pengajuan oleh Pemohon',
+      cleanReason,
+      previousStatus,
+      'DIBATALKAN',
+      wasDeducted ? `Hak cuti dikembalikan +${permohonan.jumlahHari} hari` : 'Hak cuti tetap utuh (tidak terpotong)'
+    );
 
     setPermohonanList(prev => prev.map(p => {
       if (p.id === permohonanId) {
         return {
           ...p,
           status: 'DIBATALKAN' as StatusPengajuan,
-          alasanBatal: alasanBatal || 'Dibatalkan oleh Pemohon'
+          alasanBatal: cleanReason,
+          kuotaSudahDipotong: false,
+          auditTrail: [...(p.auditTrail || []), audit]
         };
       }
       return p;
@@ -1324,60 +1613,627 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       syncPermohonanStatusToMySQL({
         permohonanId,
         status: 'DIBATALKAN',
-        catatan: alasanBatal || 'Dibatalkan oleh Pemohon',
+        catatan: cleanReason,
         approverId: currentUser.id,
         level: 'PEMOHON'
       }).catch(() => {});
     }
 
-    // If the request was previously approved (DISETUJUI / DISETUJUI_DENGAN_PERUBAHAN), restore the quota by reducing terpakai HANYA untuk CUTI_TAHUNAN
-    if (permohonan.jenisCuti === 'CUTI_TAHUNAN' && (previousStatus === 'DISETUJUI' || previousStatus === 'DISETUJUI_DENGAN_PERUBAHAN')) {
-      const restoredCount = permohonan.jumlahHari;
-      setPegawaiList(prev => prev.map(p => {
-        if (p.id === permohonan.pegawaiId) {
-          return {
-            ...p,
-            kuotaCuti: {
-              ...p.kuotaCuti,
-              terpakai: Math.max(0, p.kuotaCuti.terpakai - restoredCount)
-            }
-          };
-        }
-        return p;
-      }));
-      if (currentUser.id === permohonan.pegawaiId) {
-        setCurrentUser(prev => ({
-          ...prev,
-          kuotaCuti: {
-            ...prev.kuotaCuti,
-            terpakai: Math.max(0, prev.kuotaCuti.terpakai - restoredCount)
-          }
-        }));
-      }
-    }
+    addLog('Pembatalan Cuti', `Permohonan ${permohonanId} (${permohonan.nomorSurat}) DIBATALKAN oleh ${currentUser.nama}. Alasan: ${cleanReason}`);
 
-    addLog('Pembatalan Cuti', `Permohonan ${permohonanId} (${permohonan.nomorSurat}) DIBATALKAN oleh ${currentUser.nama}`);
-
-    // Notify Pemohon
     sendNotification(
       permohonan.pegawaiId,
       'Permohonan Cuti Berhasil Dibatalkan',
       `Permohonan cuti Anda (No. Surat: ${permohonan.nomorSurat}) telah DIBATALKAN. Kuota cuti Anda tetap utuh / tidak berkurang.`,
       'INFO',
-      permohonanId
+      permohonanId,
+      { event: 'PEMBATALAN_CUTI', targetTab: 'dashboard' }
     );
 
-    // Notify HR
-    const hrUsers = pegawaiList.filter(p => p.role === 'HR');
+    const hrUsers = pegawaiList.filter(p => isHrRole(p.role));
     hrUsers.forEach(hr => {
       sendNotification(
         hr.id,
         'Permohonan Cuti Dibatalkan Pemohon',
-        `Permohonan cuti No. ${permohonan.nomorSurat} a.n. ${permohonan.namaPegawai} telah DIBATALKAN oleh pemohon.`,
+        `Permohonan cuti No. ${permohonan.nomorSurat} a.n. ${permohonan.namaPegawai} telah DIBATALKAN oleh pemohon. Alasan: ${cleanReason}`,
         'INFO',
-        permohonanId
+        permohonanId,
+        { event: 'PEMBATALAN_CUTI', targetTab: 'persetujuan' }
       );
     });
+
+    return { success: true, message: 'Permohonan cuti berhasil dibatalkan dan hak cuti tetap utuh.' };
+  };
+
+  // Pemohon: Ajukan Pembatalan / Penangguhan pasca keputusan disetujui (masuk alur persetujuan)
+  const requestCancellationOrSuspension = (
+    permohonanId: string,
+    jenis: JenisAksiPembatalan,
+    alasan: string
+  ): { success: boolean; message: string } => {
+    const permohonan = permohonanList.find(p => p.id === permohonanId);
+    if (!permohonan) return { success: false, message: 'Permohonan tidak ditemukan.' };
+    if (permohonan.pegawaiId !== currentUser.id && currentUser.role !== 'ADMIN') {
+      return { success: false, message: 'Hanya pemohon yang dapat mengajukan pembatalan/penangguhan atas berkas ini.' };
+    }
+    if (!isApprovedFinal(permohonan)) {
+      return { success: false, message: 'Pengajuan pembatalan/penangguhan pasca-persetujuan hanya untuk cuti yang sudah disetujui.' };
+    }
+    if (hasActiveCancellationRequest(permohonan)) {
+      return { success: false, message: 'Masih ada usulan pembatalan/penangguhan yang sedang diproses.' };
+    }
+    const cleanReason = alasan.trim();
+    if (!cleanReason) {
+      return { success: false, message: 'Alasan pengajuan wajib diisi.' };
+    }
+
+    const reqObj: PengajuanPembatalan = {
+      id: 'BTL-' + Date.now(),
+      jenis,
+      alasan: cleanReason,
+      diajukanOlehId: currentUser.id,
+      diajukanOlehNama: currentUser.nama,
+      diajukanOlehRole: currentUser.role,
+      tanggalPengajuan: new Date().toLocaleString('id-ID'),
+      tahap: 'MENUNGGU_VERIFIKASI_HR'
+    };
+
+    const audit = createAuditEntry(
+      `Usulan ${jenis === 'PENANGGUHAN' ? 'Penangguhan' : 'Pembatalan'} Pasca-Persetujuan`,
+      cleanReason,
+      permohonan.status,
+      permohonan.status,
+      'Menunggu persetujuan berjenjang sebelum penyesuaian kuota'
+    );
+
+    setPermohonanList(prev => prev.map(p => (
+      p.id === permohonanId
+        ? { ...p, pengajuanPembatalan: reqObj, auditTrail: [...(p.auditTrail || []), audit] }
+        : p
+    )));
+
+    addLog('Usulan Pembatalan/Penangguhan', `${currentUser.nama} mengajukan ${jenis} untuk ${permohonanId}. Alasan: ${cleanReason}`);
+
+    const hrUsers = pegawaiList.filter(p => isHrRole(p.role));
+    hrUsers.forEach(hr => {
+      sendNotification(
+        hr.id,
+        `Usulan ${jenis === 'PENANGGUHAN' ? 'Penangguhan' : 'Pembatalan'} Cuti Disetujui`,
+        `${permohonan.namaPegawai} mengajukan ${jenis.toLowerCase()} atas cuti yang sudah disetujui (${permohonan.nomorSurat}). Alasan: ${cleanReason}`,
+        'WARNING',
+        permohonanId,
+        { event: 'USULAN_PEMBATALAN', targetTab: 'persetujuan' }
+      );
+    });
+
+    return {
+      success: true,
+      message: `Usulan ${jenis === 'PENANGGUHAN' ? 'penangguhan' : 'pembatalan'} berhasil dikirim ke alur persetujuan (HR → Atasan → Kadilmilti).`
+    };
+  };
+
+  // Proses persetujuan usulan pembatalan/penangguhan pasca-persetujuan (HR -> Atasan -> Kadilmilti)
+  const processCancellationWorkflow = (
+    permohonanId: string,
+    disetujui: boolean,
+    catatan: string
+  ): { success: boolean; message: string } => {
+    const permohonan = permohonanList.find(p => p.id === permohonanId);
+    if (!permohonan || !permohonan.pengajuanPembatalan) {
+      return { success: false, message: 'Tidak ada usulan pembatalan/penangguhan aktif pada permohonan ini.' };
+    }
+    const cleanReason = catatan.trim();
+    if (!cleanReason) {
+      return { success: false, message: 'Catatan/alasan keputusan wajib diisi.' };
+    }
+
+    const req = permohonan.pengajuanPembatalan;
+    const actionTime = new Date().toLocaleString('id-ID');
+    const pemohon = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    const isAdmin = currentUser.role === 'ADMIN';
+
+    if (req.tahap === 'MENUNGGU_VERIFIKASI_HR') {
+      if (!isHrRole(currentUser.role) && !isAdmin) {
+        return { success: false, message: 'Tahap ini hanya dapat diproses oleh Petugas HR.' };
+      }
+      const approval: TanggapanApproval = {
+        olehPegawaiId: currentUser.id,
+        namaPegawai: currentUser.nama,
+        jabatan: currentUser.jabatan,
+        level: 'HR',
+        keputusan: disetujui ? 'SETUJU' : 'TOLAK',
+        catatan: cleanReason,
+        tanggalAction: actionTime
+      };
+      const isDirectToKadilmilti = !pemohon?.atasanLangsungId || pemohon.role === 'KADILMIL' || pemohon.role === 'KADILMILTOR';
+      const nextTahap = disetujui
+        ? (isDirectToKadilmilti ? 'MENUNGGU_KADILMILTI' : 'MENUNGGU_ATASAN_LANGSUNG')
+        : 'DITOLAK';
+
+      const audit = createAuditEntry(
+        `Verifikasi HR Usulan ${req.jenis}: ${disetujui ? 'SETUJU' : 'TOLAK'}`,
+        cleanReason,
+        permohonan.status,
+        permohonan.status,
+        disetujui ? 'Diteruskan ke tahap berikutnya' : 'Cuti tetap berlaku, kuota tidak berubah'
+      );
+
+      setPermohonanList(prev => prev.map(p => (
+        p.id === permohonanId
+          ? {
+              ...p,
+              pengajuanPembatalan: { ...req, tahap: nextTahap, verifikasiHr: approval },
+              auditTrail: [...(p.auditTrail || []), audit]
+            }
+          : p
+      )));
+
+      if (disetujui) {
+        const nextReceiverId = isDirectToKadilmilti
+          ? (pegawaiList.find(p => p.role === 'KADILMILTI')?.id || 'P001')
+          : pemohon?.atasanLangsungId;
+        if (nextReceiverId) {
+          sendNotification(
+            nextReceiverId,
+            `Usulan ${req.jenis} Cuti Menunggu Tindak Lanjut`,
+            `Usulan ${req.jenis.toLowerCase()} cuti a.n. ${permohonan.namaPegawai} (${permohonan.nomorSurat}) lolos verifikasi HR dan menunggu pertimbangan/keputusan Anda.`,
+            'WARNING',
+            permohonanId,
+            { event: 'USULAN_PEMBATALAN', targetTab: 'persetujuan' }
+          );
+        }
+      } else {
+        sendNotification(
+          permohonan.pegawaiId,
+          `Usulan ${req.jenis} Ditolak HR`,
+          `Usulan ${req.jenis.toLowerCase()} cuti (${permohonan.nomorSurat}) ditolak pada verifikasi HR. Alasan: ${cleanReason}`,
+          'DANGER',
+          permohonanId,
+          { event: 'USULAN_PEMBATALAN', targetTab: 'dashboard' }
+        );
+      }
+
+      addLog(`Verifikasi Usulan ${req.jenis}`, `${currentUser.nama} ${disetujui ? 'meneruskan' : 'menolak'} usulan ${permohonanId}`);
+      return { success: true, message: disetujui ? 'Usulan berhasil diverifikasi dan diteruskan.' : 'Usulan ditolak, cuti tetap berlaku.' };
+    }
+
+    if (req.tahap === 'MENUNGGU_ATASAN_LANGSUNG') {
+      const isSubordinate = pemohon?.atasanLangsungId === currentUser.id;
+      if (!isSubordinate && !isCurrentUserPlhAtasanLangsung && !isCurrentUserPlhWakadilmilti && !isAdmin) {
+        return { success: false, message: 'Tahap ini hanya dapat diproses oleh Atasan Langsung/Plh.' };
+      }
+      const approval: TanggapanApproval = {
+        olehPegawaiId: currentUser.id,
+        namaPegawai: currentUser.nama,
+        jabatan: currentUser.jabatan,
+        isPlh: currentUser.role !== 'ATASAN_LANGSUNG' && !isSubordinate,
+        level: 'ATASAN_LANGSUNG',
+        keputusan: disetujui ? 'SETUJU' : 'TOLAK',
+        catatan: cleanReason,
+        tanggalAction: actionTime
+      };
+      const nextTahap = disetujui ? 'MENUNGGU_KADILMILTI' : 'DITOLAK';
+
+      const audit = createAuditEntry(
+        `Pertimbangan Atasan Usulan ${req.jenis}: ${disetujui ? 'SETUJU' : 'TOLAK'}`,
+        cleanReason,
+        permohonan.status,
+        permohonan.status,
+        disetujui ? 'Diteruskan ke Kadilmilti untuk pengesahan final' : 'Cuti tetap berlaku, kuota tidak berubah'
+      );
+
+      setPermohonanList(prev => prev.map(p => (
+        p.id === permohonanId
+          ? {
+              ...p,
+              pengajuanPembatalan: { ...req, tahap: nextTahap, rekomendasiAtasan: approval },
+              auditTrail: [...(p.auditTrail || []), audit]
+            }
+          : p
+      )));
+
+      if (disetujui) {
+        const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI');
+        if (kadilmilti) {
+          sendNotification(
+            kadilmilti.id,
+            `Usulan ${req.jenis} Cuti Menunggu Keputusan Kadilmilti`,
+            `Usulan ${req.jenis.toLowerCase()} cuti a.n. ${permohonan.namaPegawai} (${permohonan.nomorSurat}) disetujui Atasan Langsung dan siap diputuskan.`,
+            'WARNING',
+            permohonanId,
+            { event: 'USULAN_PEMBATALAN', targetTab: 'persetujuan' }
+          );
+        }
+      } else {
+        sendNotification(
+          permohonan.pegawaiId,
+          `Usulan ${req.jenis} Ditolak Atasan Langsung`,
+          `Usulan ${req.jenis.toLowerCase()} cuti (${permohonan.nomorSurat}) ditolak Atasan Langsung. Alasan: ${cleanReason}`,
+          'DANGER',
+          permohonanId,
+          { event: 'USULAN_PEMBATALAN', targetTab: 'dashboard' }
+        );
+      }
+
+      addLog(`Pertimbangan Usulan ${req.jenis}`, `${currentUser.nama} ${disetujui ? 'menyetujui' : 'menolak'} usulan ${permohonanId}`);
+      return { success: true, message: disetujui ? 'Rekomendasi diteruskan ke Kadilmilti.' : 'Usulan ditolak, cuti tetap berlaku.' };
+    }
+
+    if (req.tahap === 'MENUNGGU_KADILMILTI') {
+      if (!isKadilmiltiRole(currentUser.role) && !isCurrentUserPlhKadilmilti && !isAdmin) {
+        return { success: false, message: 'Tahap ini hanya dapat diputuskan oleh Kadilmilti / Plh. Kadilmilti.' };
+      }
+      const isPlhAct = currentUser.role !== 'KADILMILTI' && isCurrentUserPlhKadilmilti;
+      const targetStatus: StatusPengajuan = req.jenis === 'PENANGGUHAN' ? 'DITANGGUHKAN' : 'DIBATALKAN';
+      const approval: TanggapanApproval = {
+        olehPegawaiId: currentUser.id,
+        namaPegawai: currentUser.nama,
+        jabatan: currentUser.jabatan,
+        isPlh: isPlhAct,
+        plhJabatanText: isPlhAct ? 'Plh. Kepala Pengadilan Militer Tinggi' : undefined,
+        level: 'KADILMILTI',
+        keputusan: disetujui ? (req.jenis === 'PENANGGUHAN' ? 'TANGGUHKAN' : 'TOLAK') : 'SETUJU',
+        catatan: cleanReason,
+        tanggalAction: actionTime
+      };
+
+      let dampakKuota = 'Cuti tetap berlaku, kuota tidak berubah';
+      let nextQuotaFlag = isQuotaCurrentlyDeducted(permohonan);
+      if (disetujui && nextQuotaFlag) {
+        adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
+        nextQuotaFlag = false;
+        dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari secara atomik`;
+      } else if (disetujui) {
+        dampakKuota = 'Hak cuti tetap utuh (tidak terpotong)';
+      }
+
+      const finalStatus: StatusPengajuan = disetujui ? targetStatus : permohonan.status;
+      const nextMeta = disetujui && targetStatus === 'DITANGGUHKAN'
+        ? buildSuspensionMeta(permohonan, 'KADILMILTI', cleanReason, {
+            diusulkanOlehNama: req.diajukanOlehNama,
+            disahkanOlehNama: currentUser.nama,
+            tanggalPengesahan: actionTime
+          })
+        : permohonan.metadataPenangguhan;
+
+      const audit = createAuditEntry(
+        `Keputusan Final Kadilmilti atas Usulan ${req.jenis}: ${disetujui ? 'DISETUJUI' : 'DITOLAK'}`,
+        cleanReason,
+        permohonan.status,
+        finalStatus,
+        dampakKuota
+      );
+
+      setPermohonanList(prev => prev.map(p => (
+        p.id === permohonanId
+          ? {
+              ...p,
+              status: finalStatus,
+              alasanBatal: disetujui && targetStatus === 'DIBATALKAN' ? cleanReason : p.alasanBatal,
+              kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
+              metadataPenangguhan: nextMeta,
+              keputusanKadilmilti: disetujui && targetStatus === 'DITANGGUHKAN' ? approval : p.keputusanKadilmilti,
+              pengajuanPembatalan: { ...req, tahap: disetujui ? 'DISETUJUI' : 'DITOLAK', keputusanKadilmilti: approval },
+              auditTrail: [...(p.auditTrail || []), audit]
+            }
+          : p
+      )));
+
+      if (dbSyncConfig.autoSync && disetujui) {
+        syncPermohonanStatusToMySQL({
+          permohonanId,
+          status: finalStatus,
+          catatan: cleanReason,
+          approverId: currentUser.id,
+          level: 'KADILMILTI'
+        }).catch(() => {});
+      }
+
+      sendNotification(
+        permohonan.pegawaiId,
+        `Keputusan Usulan ${req.jenis}: ${disetujui ? 'DISETUJUI' : 'DITOLAK'}`,
+        disetujui
+          ? `Usulan ${req.jenis.toLowerCase()} cuti (${permohonan.nomorSurat}) disahkan Kadilmilti. Status menjadi ${finalStatus}. ${dampakKuota}.`
+          : `Usulan ${req.jenis.toLowerCase()} cuti (${permohonan.nomorSurat}) ditolak Kadilmilti. Izin cuti sebelumnya tetap berlaku.`,
+        disetujui ? 'SUCCESS' : 'WARNING',
+        permohonanId,
+        { event: 'PEMBATALAN_CUTI', targetTab: finalStatus === 'DITANGGUHKAN' ? 'rekap' : 'dashboard' }
+      );
+
+      addLog(`Keputusan Usulan ${req.jenis}`, `${currentUser.nama} ${disetujui ? `mengesahkan ${finalStatus}` : 'menolak usulan'} pada ${permohonanId}`);
+      return {
+        success: true,
+        message: disetujui
+          ? `Usulan ${req.jenis.toLowerCase()} disahkan. ${dampakKuota}.`
+          : `Usulan ${req.jenis.toLowerCase()} ditolak. Cuti tetap berlaku.`
+      };
+    }
+
+    return { success: false, message: 'Usulan pembatalan/penangguhan sudah selesai diproses.' };
+  };
+
+  // HR / Admin: Koreksi atau Pembatalan Administratif wajib alasan & tercatat audit trail
+  const hrAdminCancelOrCorrect = (
+    permohonanId: string,
+    alasan: string,
+    mode: 'BATALKAN' | 'KOREKSI_CATATAN'
+  ): { success: boolean; message: string } => {
+    if (!isHrRole(currentUser.role) && currentUser.role !== 'ADMIN') {
+      return { success: false, message: 'Hanya Petugas HR atau Admin yang dapat melakukan aksi administratif ini.' };
+    }
+    const permohonan = permohonanList.find(p => p.id === permohonanId);
+    if (!permohonan) return { success: false, message: 'Permohonan tidak ditemukan.' };
+
+    const cleanReason = alasan.trim();
+    if (!cleanReason) {
+      return { success: false, message: 'Alasan koreksi/pembatalan administratif wajib diisi.' };
+    }
+
+    if (mode === 'BATALKAN' && isApprovedFinal(permohonan)) {
+      return {
+        success: false,
+        message: 'Cuti yang sudah disetujui Kadilmilti hanya dapat dicabut secara resmi oleh Pejabat Berwenang (Kadilmilti/Admin). Gunakan mode Koreksi Catatan atau teruskan ke Kadilmilti.'
+      };
+    }
+
+    const prevStatus = permohonan.status;
+    const nextStatus: StatusPengajuan = mode === 'BATALKAN' ? 'DIBATALKAN' : prevStatus;
+    const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
+    let nextQuotaFlag = wasDeducted;
+    let dampakKuota = 'Tidak mengubah kuota cuti';
+
+    if (mode === 'BATALKAN' && wasDeducted) {
+      adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
+      nextQuotaFlag = false;
+      dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari`;
+    } else if (mode === 'BATALKAN') {
+      dampakKuota = 'Hak cuti tetap utuh (tidak terpotong)';
+    }
+
+    const audit = createAuditEntry(
+      mode === 'BATALKAN' ? 'Pembatalan Administratif HR' : 'Koreksi Administratif HR',
+      cleanReason,
+      prevStatus,
+      nextStatus,
+      dampakKuota
+    );
+
+    setPermohonanList(prev => prev.map(p => (
+      p.id === permohonanId
+        ? {
+            ...p,
+            status: nextStatus,
+            alasanBatal: mode === 'BATALKAN' ? `[HR] ${cleanReason}` : p.alasanBatal,
+            kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
+            auditTrail: [...(p.auditTrail || []), audit]
+          }
+        : p
+    )));
+
+    if (dbSyncConfig.autoSync && mode === 'BATALKAN') {
+      syncPermohonanStatusToMySQL({
+        permohonanId,
+        status: nextStatus,
+        catatan: `[HR] ${cleanReason}`,
+        approverId: currentUser.id,
+        level: 'HR'
+      }).catch(() => {});
+    }
+
+    addLog(
+      mode === 'BATALKAN' ? 'Pembatalan Administratif HR' : 'Koreksi Administratif HR',
+      `${currentUser.nama} melakukan ${mode} pada ${permohonanId}. Alasan: ${cleanReason}`
+    );
+
+    sendNotification(
+      permohonan.pegawaiId,
+      mode === 'BATALKAN' ? 'Pembatalan Administratif oleh HR' : 'Catatan Koreksi Administratif HR',
+      `Berkas cuti (${permohonan.nomorSurat}): ${cleanReason}`,
+      mode === 'BATALKAN' ? 'WARNING' : 'INFO',
+      permohonanId,
+      { event: 'PEMBATALAN_CUTI', targetTab: 'dashboard' }
+    );
+
+    return {
+      success: true,
+      message: mode === 'BATALKAN'
+        ? 'Pembatalan administratif HR berhasil dicatat pada audit trail.'
+        : 'Catatan koreksi administratif HR berhasil disimpan ke audit trail.'
+    };
+  };
+
+  // Atasan Langsung: Rekomendasi / Usulan Pembatalan saat tahap pertimbangan (diteruskan ke Kadilmilti)
+  const atasanRecommendCancellation = (
+    permohonanId: string,
+    alasan: string
+  ): { success: boolean; message: string } => {
+    const permohonan = permohonanList.find(p => p.id === permohonanId);
+    if (!permohonan) return { success: false, message: 'Permohonan tidak ditemukan.' };
+    if (permohonan.status !== 'MENUNGGU_ATASAN_LANGSUNG') {
+      return { success: false, message: 'Rekomendasi pembatalan hanya tersedia pada tahap pertimbangan Atasan Langsung.' };
+    }
+    const cleanReason = alasan.trim();
+    if (!cleanReason) {
+      return { success: false, message: 'Alasan rekomendasi pembatalan wajib diisi.' };
+    }
+
+    const actionTime = new Date().toLocaleString('id-ID');
+    const isPlhAct = currentUser.role !== 'ATASAN_LANGSUNG' && (isCurrentUserPlhAtasanLangsung || isCurrentUserPlhWakadilmilti);
+
+    const approvalRecord: TanggapanApproval = {
+      olehPegawaiId: currentUser.id,
+      namaPegawai: currentUser.nama,
+      jabatan: currentUser.jabatan,
+      isPlh: isPlhAct,
+      plhJabatanText: isPlhAct ? 'Plh. Atasan Langsung' : undefined,
+      level: 'ATASAN_LANGSUNG',
+      keputusan: 'TOLAK',
+      catatan: `[REKOMENDASI PEMBATALAN] ${cleanReason}`,
+      tanggalAction: actionTime
+    };
+
+    const audit = createAuditEntry(
+      'Rekomendasi Pembatalan oleh Atasan Langsung',
+      cleanReason,
+      permohonan.status,
+      'MENUNGGU_KADILMILTI',
+      'Diteruskan ke Kadilmilti untuk keputusan akhir (kuota tetap utuh)'
+    );
+
+    setPermohonanList(prev => prev.map(p => (
+      p.id === permohonanId
+        ? {
+            ...p,
+            status: 'MENUNGGU_KADILMILTI',
+            persetujuanAtasanLangsung: approvalRecord,
+            rekomendasiBatalAtasan: {
+              olehPegawaiId: currentUser.id,
+              namaPegawai: currentUser.nama,
+              jabatan: currentUser.jabatan,
+              alasan: cleanReason,
+              tanggalAction: actionTime
+            },
+            auditTrail: [...(p.auditTrail || []), audit]
+          }
+        : p
+    )));
+
+    addLog('Rekomendasi Pembatalan Atasan', `${currentUser.nama} merekomendasikan pembatalan untuk ${permohonanId}. Alasan: ${cleanReason}`);
+
+    const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI');
+    if (kadilmilti) {
+      sendNotification(
+        kadilmilti.id,
+        'Rekomendasi Pembatalan Cuti dari Atasan Langsung',
+        `Atasan Langsung (${currentUser.nama}) merekomendasikan pembatalan atas permohonan cuti a.n. ${permohonan.namaPegawai} (${permohonan.nomorSurat}). Alasan: ${cleanReason}`,
+        'WARNING',
+        permohonanId,
+        { event: 'PEMBATALAN_CUTI', targetTab: 'persetujuan' }
+      );
+    }
+
+    sendNotification(
+      permohonan.pegawaiId,
+      'Atasan Langsung Mengusulkan Pembatalan',
+      `Atasan Langsung Anda (${currentUser.nama}) merekomendasikan pembatalan pada permohonan (${permohonan.nomorSurat}) dan meneruskannya ke Kadilmilti. Alasan: ${cleanReason}`,
+      'WARNING',
+      permohonanId,
+      { event: 'PEMBATALAN_CUTI', targetTab: 'dashboard' }
+    );
+
+    return { success: true, message: 'Rekomendasi pembatalan berhasil dicatat dan diteruskan ke Kadilmilti.' };
+  };
+
+  // Pejabat Berwenang (Kadilmilti / Plh / Admin): Pencabutan / Pembatalan / Penangguhan Resmi (termasuk setelah disetujui)
+  const kadilmiltiRevokePermohonan = (
+    permohonanId: string,
+    hasil: 'DIBATALKAN' | 'DITANGGUHKAN',
+    alasan: string
+  ): { success: boolean; message: string } => {
+    const canRevoke = isKadilmiltiRole(currentUser.role) || isCurrentUserPlhKadilmilti || currentUser.role === 'ADMIN';
+    if (!canRevoke) {
+      return { success: false, message: 'Hanya Pejabat Berwenang (Kadilmilti / Plh. Kadilmilti / Admin) yang berwenang mencabut izin cuti.' };
+    }
+    const permohonan = permohonanList.find(p => p.id === permohonanId);
+    if (!permohonan) return { success: false, message: 'Permohonan tidak ditemukan.' };
+
+    const cleanReason = alasan.trim();
+    if (!cleanReason) {
+      return { success: false, message: 'Alasan pencabutan/pembatalan resmi wajib diisi.' };
+    }
+
+    const prevStatus = permohonan.status;
+    const isPlhAct = currentUser.role !== 'KADILMILTI' && isCurrentUserPlhKadilmilti;
+    const actionTime = new Date().toLocaleString('id-ID');
+
+    const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
+    let dampakKuota = 'Hak cuti tetap utuh (tidak terpotong)';
+    if (wasDeducted) {
+      adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
+      dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari secara atomik`;
+    }
+
+    const kadilmiltiApproval: TanggapanApproval = {
+      olehPegawaiId: currentUser.id,
+      namaPegawai: currentUser.nama,
+      jabatan: currentUser.jabatan,
+      isPlh: isPlhAct,
+      plhJabatanText: isPlhAct ? 'Plh. Kepala Pengadilan Militer Tinggi' : undefined,
+      level: 'KADILMILTI',
+      keputusan: hasil === 'DITANGGUHKAN' ? 'TANGGUHKAN' : 'TOLAK',
+      catatan: `[PENCABUTAN RESMI] ${cleanReason}`,
+      tanggalAction: actionTime
+    };
+
+    const nextMeta = hasil === 'DITANGGUHKAN'
+      ? buildSuspensionMeta(permohonan, 'KADILMILTI', cleanReason, {
+          disahkanOlehNama: currentUser.nama,
+          tanggalPengesahan: actionTime
+        })
+      : permohonan.metadataPenangguhan;
+
+    const audit = createAuditEntry(
+      `Pencabutan Resmi Pejabat Berwenang (${hasil})`,
+      cleanReason,
+      prevStatus,
+      hasil,
+      dampakKuota
+    );
+
+    setPermohonanList(prev => prev.map(p => (
+      p.id === permohonanId
+        ? {
+            ...p,
+            status: hasil,
+            alasanBatal: hasil === 'DIBATALKAN' ? `[PENCABUTAN RESMI] ${cleanReason}` : p.alasanBatal,
+            kuotaSudahDipotong: false,
+            keputusanKadilmilti: kadilmiltiApproval,
+            metadataPenangguhan: nextMeta,
+            pengajuanPembatalan: p.pengajuanPembatalan && hasActiveCancellationRequest(p)
+              ? { ...p.pengajuanPembatalan, tahap: 'DISETUJUI', keputusanKadilmilti: kadilmiltiApproval }
+              : p.pengajuanPembatalan,
+            auditTrail: [...(p.auditTrail || []), audit]
+          }
+        : p
+    )));
+
+    if (dbSyncConfig.autoSync) {
+      syncPermohonanStatusToMySQL({
+        permohonanId,
+        status: hasil,
+        catatan: `[PENCABUTAN RESMI] ${cleanReason}`,
+        approverId: currentUser.id,
+        level: 'KADILMILTI'
+      }).catch(() => {});
+    }
+
+    addLog('Pencabutan Resmi Kadilmilti', `${currentUser.nama} menetapkan ${hasil} untuk ${permohonanId}. ${dampakKuota}. Alasan: ${cleanReason}`);
+
+    sendNotification(
+      permohonan.pegawaiId,
+      `Pencabutan Resmi Cuti (${hasil})`,
+      `Izin/permohonan cuti Anda (${permohonan.nomorSurat}) resmi berstatus ${hasil} oleh ${isPlhAct ? 'Plh. Kadilmilti' : currentUser.nama}. ${dampakKuota}. Alasan: ${cleanReason}`,
+      'WARNING',
+      permohonanId,
+      { event: 'PEMBATALAN_CUTI', targetTab: hasil === 'DITANGGUHKAN' ? 'rekap' : 'dashboard' }
+    );
+
+    const hrUsers = pegawaiList.filter(p => isHrRole(p.role));
+    hrUsers.forEach(hr => {
+      sendNotification(
+        hr.id,
+        `Pencabutan Resmi Cuti a.n. ${permohonan.namaPegawai}`,
+        `Pejabat berwenang (${currentUser.nama}) menetapkan ${hasil} pada ${permohonan.nomorSurat}. ${dampakKuota}.`,
+        'INFO',
+        permohonanId,
+        { event: 'PEMBATALAN_CUTI', targetTab: 'persetujuan' }
+      );
+    });
+
+    return {
+      success: true,
+      message: `Permohonan resmi ditetapkan ${hasil}. ${dampakKuota}.`
+    };
   };
 
   const markNotificationAsRead = (id: string) => {
@@ -1385,7 +2241,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const markAllNotificationsAsRead = () => {
-    setNotifications(prev => prev.map(n => ({ ...n, dibaca: true })));
+    setNotifications(prev => prev.map(n => n.pegawaiId === currentUser.id ? { ...n, dibaca: true } : n));
+  };
+
+  const deleteNotification = (id: string) => {
+    setNotifications(prev => prev.filter(n => n.id !== id));
+  };
+
+  const testNotificationChannel = async (): Promise<{ success: boolean; message: string }> => {
+    const waktu = new Date().toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' });
+    const judul = 'Uji Coba Sistem Notifikasi E-Cuti';
+    const pesan = `Notifikasi uji coba untuk ${currentUser.nama}. Kanal in-app berjalan normal.`;
+
+    if (notificationConfig.inAppEnabled) {
+      const testNotif: NotificationItem = {
+        id: 'NOTIF-TEST-' + Date.now(),
+        pegawaiId: currentUser.id,
+        judul,
+        pesan,
+        tipe: 'INFO',
+        tanggal: waktu,
+        dibaca: false,
+        targetTab: 'notifikasi',
+        kanalTerkirim: ['in-app']
+      };
+      setNotifications(prev => [testNotif, ...prev]);
+      setActiveToast(testNotif);
+    }
+
+    const res = await dispatchTieredNotification({
+      event: 'PENGAJUAN_BARU_HR',
+      receiver: {
+        id: currentUser.id,
+        nama: currentUser.nama,
+        email: currentUser.email,
+        noHp: currentUser.noHp,
+        role: currentUser.role
+      },
+      notification: { judul, pesan, tipe: 'INFO' },
+      config: notificationConfig
+    });
+
+    const logEntry: NotificationDispatchLog = {
+      id: 'DLOG-TEST-' + Date.now(),
+      waktu,
+      event: 'PENGAJUAN_BARU_HR',
+      penerimaNama: currentUser.nama,
+      penerimaId: currentUser.id,
+      judul,
+      inApp: notificationConfig.inAppEnabled ? 'terkirim' : 'nonaktif',
+      email: res.emailStatus,
+      whatsapp: res.whatsappStatus,
+      catatan: `[Uji Coba] ${res.note}`
+    };
+    setNotificationDispatchLogs(prev => [logEntry, ...prev].slice(0, 60));
+
+    return {
+      success: res.success || notificationConfig.inAppEnabled,
+      message: res.note
+    };
   };
 
   const resetToDefaultData = () => {
@@ -1498,8 +2412,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       processAtasanLangsungApproval,
       processKadilmiltiDecision,
       cancelPermohonan,
+      requestCancellationOrSuspension,
+      processCancellationWorkflow,
+      hrAdminCancelOrCorrect,
+      atasanRecommendCancellation,
+      kadilmiltiRevokePermohonan,
+      notificationConfig,
+      notificationDispatchLogs,
+      updateNotificationConfig,
       markNotificationAsRead,
       markAllNotificationsAsRead,
+      deleteNotification,
+      testNotificationChannel,
       resetToDefaultData,
       clearCacheAndUseLocalhost
     }}>
