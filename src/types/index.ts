@@ -21,11 +21,31 @@ export type JenisCuti =
   | 'CUTI_ALASAN_PENTING'
   | 'CUTI_DILUAR_TANGGUNGAN_NEGARA';
 
+export interface SkPenangguhanConfig {
+  aktif: boolean;
+  nomorSk: string;
+  tanggalSk: string;        // Format YYYY-MM-DD
+  jumlahHari: number;       // Hari yang ditangguhkan sesuai SK
+  clampKeSisaRiil?: boolean; // Default true: batasi agar tidak melebihi sisa tahun lalu (N-1) riil
+  catatan?: string;
+}
+
+export interface RincianPotongKuota {
+  dariN1: number;
+  dariN: number;
+  sumberN1: 'OTOMATIS' | 'SK_PENANGGUHAN';
+  nomorSkPenangguhan?: string;
+  tanggalSkPenangguhan?: string;
+}
+
 export interface KuotaCuti {
-  tahunIni: number;       // N (biasanya 12 hari)
-  tahunLalu: number;      // N-1 (maksimal 6 hari carry over)
-  tahunSebelumnya: number;// N-2
-  terpakai: number;
+  tahunIni: number;         // N (biasanya 12 hari)
+  tahunLalu: number;        // N-1 (sisa riil tahun lalu; diakui otomatis maks. 6 hari atau sesuai SK Penangguhan)
+  tahunSebelumnya: number;  // N-2
+  terpakai: number;         // Total terpakai (selalu sinkron = terpakaiN1 + terpakaiN)
+  terpakaiN1?: number;      // Hari terpakai dari bucket N-1 (FIFO pertama)
+  terpakaiN?: number;       // Hari terpakai dari bucket N (FIFO setelah N-1 habis)
+  skPenangguhan?: SkPenangguhanConfig;
 }
 
 export interface Pegawai {
@@ -171,8 +191,9 @@ export interface PermohonanCuti {
   keputusanKadilmilti?: TanggapanApproval;
   alasanBatal?: string;
 
-  // Atomic quota deduction flag & structured cancellation/suspension metadata (optional for backward compatibility)
+  // Atomic quota deduction flag, FIFO bucket snapshot & structured cancellation/suspension metadata (optional for backward compatibility)
   kuotaSudahDipotong?: boolean;
+  rincianPotongKuota?: RincianPotongKuota;
   metadataPenangguhan?: MetadataPenangguhan;
   pengajuanPembatalan?: PengajuanPembatalan;
   rekomendasiBatalAtasan?: {

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Users, Calendar, AlertCircle, CheckCircle, Clock, Shield, Search, Eye } from 'lucide-react';
 import { isPendingStatus, isOfficiallySuspended, getSubordinateHierarchy } from '../utils/approvalUtils';
+import { computeAnnualLeaveBalance } from '../utils/leaveBalanceUtils';
 
 interface BawahanProps {
   setSelectedPermohonanId: (id: string) => void;
@@ -72,8 +73,8 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
           const pendingSubRequests = subRequests.filter(p => isPendingStatus(p));
           const suspendedSubRequests = subRequests.filter(p => isOfficiallySuspended(p));
           const activeApprovedLeaves = subRequests.filter(p => p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN');
-          const kuota = sub.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 };
-          const sisaKuota = kuota.tahunIni + kuota.tahunLalu - kuota.terpakai;
+          const subBalance = computeAnnualLeaveBalance(sub.kuotaCuti);
+          const sisaKuota = subBalance.sisaTotal;
 
           return (
             <div key={sub.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col justify-between hover:border-[#023e8a] transition">
@@ -105,14 +106,26 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
                 <p className="text-[11px] font-mono text-slate-400 mt-0.5">NIP/NRP: {sub.nipNrp}</p>
 
                 {/* Leave Quota Metrics */}
-                <div className="mt-4 grid grid-cols-2 gap-3 text-center">
-                  <div className="px-3 py-2.5 bg-amber-50/70 rounded-xl border border-amber-200/70 space-y-1">
-                    <span className="text-[10px] text-amber-900/80 uppercase font-semibold block leading-tight">Sisa Cuti N &amp; N-1</span>
-                    <span className="text-base font-black text-amber-700 block leading-tight">{sisaKuota} Hari</span>
+                <div className="mt-4 space-y-2">
+                  <div className="grid grid-cols-2 gap-3 text-center">
+                    <div className="px-3 py-2.5 bg-amber-50/70 rounded-xl border border-amber-200/70 space-y-1">
+                      <span className="text-[10px] text-amber-900/80 uppercase font-semibold block leading-tight">Sisa Cuti N &amp; N-1</span>
+                      <span className="text-base font-black text-amber-700 block leading-tight">{sisaKuota} Hari</span>
+                      <span className="text-[9px] text-amber-800/80 block leading-tight">N-1: {subBalance.sisaN1} • N: {subBalance.sisaN}</span>
+                    </div>
+                    <div className="px-3 py-2.5 bg-slate-50 rounded-xl border border-slate-200/80 space-y-1">
+                      <span className="text-[10px] text-slate-500 uppercase font-semibold block leading-tight">Cuti Terpakai</span>
+                      <span className="text-base font-black text-slate-700 block leading-tight">{subBalance.terpakaiTotal} Hari</span>
+                      <span className="text-[9px] text-slate-500 block leading-tight">N-1: {subBalance.terpakaiN1} • N: {subBalance.terpakaiN}</span>
+                    </div>
                   </div>
-                  <div className="px-3 py-2.5 bg-slate-50 rounded-xl border border-slate-200/80 space-y-1">
-                    <span className="text-[10px] text-slate-500 uppercase font-semibold block leading-tight">Cuti Terpakai</span>
-                    <span className="text-base font-black text-slate-700 block leading-tight">{kuota.terpakai} Hari</span>
+                  <div className={`px-2.5 py-1 rounded-lg border text-[10px] font-semibold flex items-center justify-between gap-2 ${
+                    subBalance.hasActiveSk
+                      ? 'bg-emerald-50/80 text-emerald-800 border-emerald-200'
+                      : 'bg-slate-50 text-slate-600 border-slate-200'
+                  }`}>
+                    <span className="truncate">N-1: {subBalance.sumberN1Label}</span>
+                    <span className="shrink-0 font-mono">{subBalance.diakuiN1} hr</span>
                   </div>
                 </div>
 

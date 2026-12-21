@@ -16,7 +16,8 @@ import {
   PengajuanPembatalan,
   NotificationEventKey,
   NotificationChannelConfig,
-  NotificationDispatchLog
+  NotificationDispatchLog,
+  RincianPotongKuota
 } from '../types';
 import { 
   INITIAL_PEGAWAI, 
@@ -35,6 +36,12 @@ import {
   isQuotaCurrentlyDeducted,
   hasActiveCancellationRequest
 } from '../utils/approvalUtils';
+import {
+  allocateFifoDeduction,
+  rollbackFifoDeduction,
+  formatFifoDeductionText,
+  normalizeKuotaCutiForSave
+} from '../utils/leaveBalanceUtils';
 import {
   DbSyncConfig,
   DbConnectionStatus,
@@ -179,7 +186,13 @@ const ensureDefaultCredentials = (list: Pegawai[]): Pegawai[] => {
       ttdDigitalUrl: raw.ttdDigitalUrl || raw.ttd_digital_url || null,
       stempelDigitalUrl: raw.stempelDigitalUrl || raw.stempel_digital_url || null,
       kuotaCuti: raw.kuotaCuti && typeof raw.kuotaCuti.tahunIni === 'number' 
-        ? raw.kuotaCuti 
+        ? {
+            ...raw.kuotaCuti,
+            terpakai: typeof raw.kuotaCuti.terpakai === 'number' ? raw.kuotaCuti.terpakai : 0,
+            ...(typeof raw.kuotaCuti.terpakaiN1 === 'number' ? { terpakaiN1: raw.kuotaCuti.terpakaiN1 } : {}),
+            ...(typeof raw.kuotaCuti.terpakaiN === 'number' ? { terpakaiN: raw.kuotaCuti.terpakaiN } : {}),
+            ...(raw.kuotaCuti.skPenangguhan ? { skPenangguhan: raw.kuotaCuti.skPenangguhan } : {})
+          }
         : {
             tahunIni: typeof raw.kuota_tahun_ini !== 'undefined' ? Number(raw.kuota_tahun_ini) : (typeof raw.kuotaTahunIni !== 'undefined' ? Number(raw.kuotaTahunIni) : 12),
             tahunLalu: typeof raw.kuota_tahun_lalu !== 'undefined' ? Number(raw.kuota_tahun_lalu) : (typeof raw.kuotaTahunLalu !== 'undefined' ? Number(raw.kuotaTahunLalu) : 6),
@@ -1204,11 +1217,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addPegawai = (data: Omit<Pegawai, 'id'>) => {
     const newId = 'P' + String(pegawaiList.length + 10).padStart(3, '0');
     const normalizedNoHp = data.noHp ? normalizeWhatsAppNumber(data.noHp) : '';
-    const newPegawai: Pegawai = { ...data, id: newId, noHp: normalizedNoHp };
+    const newPegawai: Pegawai = {
+      ...data,
+      id: newId,
+      noHp: normalizedNoHp,
+      kuotaCuti: normalizeKuotaCutiForSave(data.kuotaCuti)
+    };
     setPegawaiList(prev => [...prev, newPegawai]);
     addLog('Tambah Personel', `Menambahkan pegawai baru: ${newPegawai.nama} (${newPegawai.nipNrp})`);
 
-    // Persist to Node.js server store (guarantees updated noHp across HP/PC & backend Fonnte)
+    // Persist to Node.js server store (guarantees updated noHp & kuota/SK across HP/PC & backend Fonnte)
     savePegawaiToServer(newPegawai).catch(() => {});
 
     // Auto-sync with MySQL phpMyAdmin if active
@@ -1220,22 +1238,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updatePegawai = (id: string, data: Partial<Pegawai>) => {
     const normalizedPatch: Partial<Pegawai> = {
       ...data,
-      ...(data.noHp !== undefined ? { noHp: data.noHp ? normalizeWhatsAppNumber(data.noHp) : '' } : {})
+      ...(data.noHp !== undefined ? { noHp: data.noHp ? normalizeWhatsAppNumber(data.noHp) : '' } : {}),
+      ...(data.kuotaCuti ? { kuotaCuti: normalizeKuotaCutiForSave(data.kuotaCuti) } : {})
     };
-    let updatedPeg: Pegawai | undefined;
-    setPegawaiList(prev => prev.map(p => {
-      if (p.id === id) {
-        updatedPeg = { ...p, ...normalizedPatch };
-        return updatedPeg;
-      }
-      return p;
-    }));
+    const existing = pegawaiList.find(p => p.id === id);
+    const updatedPeg: Pegawai | undefined = existing ? { ...existing, ...normalizedPatch } : undefined;
+    setPegawaiList(prev => prev.map(p => (p.id === id ? { ...p, ...normalizedPatch } : p)));
     if (currentUser.id === id) {
       setCurrentUser(prev => ({ ...prev, ...normalizedPatch }));
     }
     addLog('Edit Personel', `Memperbarui data pegawai ID: ${id}`);
 
-    // Persist to Node.js server store so WhatsApp number updates sync across devices & Fonnte
+    // Persist to Node.js server store so WhatsApp number & SK Penangguhan updates sync across devices
     if (updatedPeg) {
       savePegawaiToServer(updatedPeg).catch(() => {});
     }
@@ -1276,30 +1290,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     dampakKuota
   });
 
-  // Helper: penyesuaian kuota cuti tahunan secara atomik di pegawaiList & currentUser
-  const adjustAnnualQuotaAtomically = (pegawaiId: string, deltaTerpakai: number) => {
-    if (deltaTerpakai === 0) return;
-    setPegawaiList(prev => prev.map(p => {
-      if (p.id === pegawaiId) {
-        return {
-          ...p,
-          kuotaCuti: {
-            ...p.kuotaCuti,
-            terpakai: Math.max(0, p.kuotaCuti.terpakai + deltaTerpakai)
-          }
-        };
+  // Helper: pemotongan kuota cuti tahunan secara atomik FIFO (N-1 terlebih dahulu, lalu N) + simpan ke server
+  const deductAnnualQuotaFifo = (pegawaiId: string, jumlahHari: number): RincianPotongKuota => {
+    const target = pegawaiList.find(p => p.id === pegawaiId) || (currentUser.id === pegawaiId ? currentUser : undefined);
+    const { nextKuota, rincian } = allocateFifoDeduction(target?.kuotaCuti, jumlahHari);
+    if (target) {
+      const updatedPeg: Pegawai = { ...target, kuotaCuti: nextKuota };
+      setPegawaiList(prev => prev.map(p => (p.id === pegawaiId ? { ...p, kuotaCuti: nextKuota } : p)));
+      if (currentUser.id === pegawaiId) {
+        setCurrentUser(prev => ({ ...prev, kuotaCuti: nextKuota }));
       }
-      return p;
-    }));
-    if (currentUser.id === pegawaiId) {
-      setCurrentUser(prev => ({
-        ...prev,
-        kuotaCuti: {
-          ...prev.kuotaCuti,
-          terpakai: Math.max(0, prev.kuotaCuti.terpakai + deltaTerpakai)
-        }
-      }));
+      savePegawaiToServer(updatedPeg).catch(() => {});
+      if (dbSyncConfig.autoSync) {
+        syncSinglePegawaiToMySQL(updatedPeg).catch(() => {});
+      }
     }
+    return rincian;
+  };
+
+  // Helper: pengembalian kuota cuti tahunan secara atomik ke bucket asal (N-1 & N) + simpan ke server
+  const rollbackAnnualQuotaFifo = (pegawaiId: string, permohonan: PermohonanCuti): { dariN1: number; dariN: number } => {
+    const target = pegawaiList.find(p => p.id === pegawaiId) || (currentUser.id === pegawaiId ? currentUser : undefined);
+    const { nextKuota, returned } = rollbackFifoDeduction(
+      target?.kuotaCuti,
+      permohonan.jumlahHari,
+      permohonan.rincianPotongKuota
+    );
+    if (target) {
+      const updatedPeg: Pegawai = { ...target, kuotaCuti: nextKuota };
+      setPegawaiList(prev => prev.map(p => (p.id === pegawaiId ? { ...p, kuotaCuti: nextKuota } : p)));
+      if (currentUser.id === pegawaiId) {
+        setCurrentUser(prev => ({ ...prev, kuotaCuti: nextKuota }));
+      }
+      savePegawaiToServer(updatedPeg).catch(() => {});
+      if (dbSyncConfig.autoSync) {
+        syncSinglePegawaiToMySQL(updatedPeg).catch(() => {});
+      }
+    }
+    return returned;
   };
 
   // Helper: metadata penangguhan konsisten agar hak cuti tidak terpotong
@@ -1536,9 +1564,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
     const shouldRestore = wasDeducted && (nextStatus === 'DITANGGUHKAN' || nextStatus === 'DITOLAK');
-    if (shouldRestore) {
-      adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
-    }
+    const restoredSplit = shouldRestore ? rollbackAnnualQuotaFifo(permohonan.pegawaiId, permohonan) : null;
 
     const nextMeta = keputusan === 'TANGGUHKAN'
       ? buildSuspensionMeta(permohonan, 'HR', catatan || 'Ditangguhkan pada tahap verifikasi administrasi HR.')
@@ -1549,8 +1575,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       catatan || `Hasil verifikasi administrasi: ${keputusan}`,
       permohonan.status,
       nextStatus,
-      shouldRestore
-        ? `Hak cuti dikembalikan +${permohonan.jumlahHari} hari`
+      shouldRestore && restoredSplit
+        ? `Hak cuti dikembalikan +${permohonan.jumlahHari} hari ke bucket asal (${formatFifoDeductionText(restoredSplit)})`
         : keputusan === 'TANGGUHKAN'
         ? 'Hak cuti tetap utuh (tidak terpotong)'
         : 'Tidak mengubah kuota cuti'
@@ -1561,6 +1587,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: nextStatus,
       verifikasiHr: hrApproval,
       kuotaSudahDipotong: shouldRestore ? false : permohonan.kuotaSudahDipotong,
+      rincianPotongKuota: shouldRestore ? undefined : permohonan.rincianPotongKuota,
       metadataPenangguhan: nextMeta,
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
@@ -1792,20 +1819,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       nextStatus = 'DITOLAK';
     }
 
-    // Penyesuaian kuota cuti tahunan secara atomik (mencegah pemotongan / pengembalian ganda)
+    // Penyesuaian kuota cuti tahunan secara atomik FIFO (N-1 dulu, lalu N) — mencegah pemotongan / pengembalian ganda
     const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
     const shouldBeDeducted = permohonan.jenisCuti === 'CUTI_TAHUNAN' && (nextStatus === 'DISETUJUI' || nextStatus === 'DISETUJUI_DENGAN_PERUBAHAN');
     let nextQuotaFlag = wasDeducted;
+    let nextRincianPotong: RincianPotongKuota | undefined = permohonan.rincianPotongKuota;
     let dampakKuota = 'Tidak mengubah kuota cuti';
 
     if (shouldBeDeducted && !wasDeducted) {
-      adjustAnnualQuotaAtomically(permohonan.pegawaiId, permohonan.jumlahHari);
+      nextRincianPotong = deductAnnualQuotaFifo(permohonan.pegawaiId, permohonan.jumlahHari);
       nextQuotaFlag = true;
-      dampakKuota = `Kuota cuti tahunan dipotong ${permohonan.jumlahHari} hari`;
+      const sumberLabel = nextRincianPotong.sumberN1 === 'SK_PENANGGUHAN' && nextRincianPotong.nomorSkPenangguhan
+        ? `SK No. ${nextRincianPotong.nomorSkPenangguhan}`
+        : 'Otomatis maks. 6 hr';
+      dampakKuota = `Dipotong FIFO ${permohonan.jumlahHari} hari (${formatFifoDeductionText(nextRincianPotong)}; N-1: ${sumberLabel})`;
     } else if (!shouldBeDeducted && wasDeducted) {
-      adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
+      const returned = rollbackAnnualQuotaFifo(permohonan.pegawaiId, permohonan);
+      nextRincianPotong = undefined;
       nextQuotaFlag = false;
-      dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari`;
+      dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari ke bucket asal (${formatFifoDeductionText(returned)})`;
     } else if (nextStatus === 'DITANGGUHKAN') {
       dampakKuota = 'Hak cuti tetap utuh (ditangguhkan, tidak terpotong)';
     }
@@ -1836,6 +1868,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: nextStatus,
       keputusanKadilmilti: kadilmiltiApproval,
       kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
+      rincianPotongKuota: permohonan.jenisCuti === 'CUTI_TAHUNAN' && nextQuotaFlag ? nextRincianPotong : undefined,
       metadataPenangguhan: nextMeta,
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
@@ -1911,16 +1944,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const previousStatus = permohonan.status;
     const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
-    if (wasDeducted) {
-      adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
-    }
+    const returnedSplit = wasDeducted ? rollbackAnnualQuotaFifo(permohonan.pegawaiId, permohonan) : null;
 
     const audit = createAuditEntry(
       'Pembatalan Pengajuan oleh Pemohon',
       cleanReason,
       previousStatus,
       'DIBATALKAN',
-      wasDeducted ? `Hak cuti dikembalikan +${permohonan.jumlahHari} hari` : 'Hak cuti tetap utuh (tidak terpotong)'
+      wasDeducted && returnedSplit
+        ? `Hak cuti dikembalikan +${permohonan.jumlahHari} hari ke bucket asal (${formatFifoDeductionText(returnedSplit)})`
+        : 'Hak cuti tetap utuh (tidak terpotong)'
     );
 
     const updatedRecord: PermohonanCuti = {
@@ -1928,6 +1961,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: 'DIBATALKAN' as StatusPengajuan,
       alasanBatal: cleanReason,
       kuotaSudahDipotong: false,
+      rincianPotongKuota: undefined,
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
@@ -2220,10 +2254,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       let dampakKuota = 'Cuti tetap berlaku, kuota tidak berubah';
       let nextQuotaFlag = isQuotaCurrentlyDeducted(permohonan);
+      let nextRincianPotong = permohonan.rincianPotongKuota;
       if (disetujui && nextQuotaFlag) {
-        adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
+        const returned = rollbackAnnualQuotaFifo(permohonan.pegawaiId, permohonan);
         nextQuotaFlag = false;
-        dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari secara atomik`;
+        nextRincianPotong = undefined;
+        dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari ke bucket asal (${formatFifoDeductionText(returned)})`;
       } else if (disetujui) {
         dampakKuota = 'Hak cuti tetap utuh (tidak terpotong)';
       }
@@ -2250,6 +2286,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         status: finalStatus,
         alasanBatal: disetujui && targetStatus === 'DIBATALKAN' ? cleanReason : permohonan.alasanBatal,
         kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
+        rincianPotongKuota: permohonan.jenisCuti === 'CUTI_TAHUNAN' && nextQuotaFlag ? nextRincianPotong : undefined,
         metadataPenangguhan: nextMeta,
         keputusanKadilmilti: disetujui && targetStatus === 'DITANGGUHKAN' ? approval : permohonan.keputusanKadilmilti,
         pengajuanPembatalan: { ...req, tahap: disetujui ? 'DISETUJUI' : 'DITOLAK', keputusanKadilmilti: approval },
@@ -2319,12 +2356,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextStatus: StatusPengajuan = mode === 'BATALKAN' ? 'DIBATALKAN' : prevStatus;
     const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
     let nextQuotaFlag = wasDeducted;
+    let nextRincianPotong = permohonan.rincianPotongKuota;
     let dampakKuota = 'Tidak mengubah kuota cuti';
 
     if (mode === 'BATALKAN' && wasDeducted) {
-      adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
+      const returned = rollbackAnnualQuotaFifo(permohonan.pegawaiId, permohonan);
       nextQuotaFlag = false;
-      dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari`;
+      nextRincianPotong = undefined;
+      dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari ke bucket asal (${formatFifoDeductionText(returned)})`;
     } else if (mode === 'BATALKAN') {
       dampakKuota = 'Hak cuti tetap utuh (tidak terpotong)';
     }
@@ -2342,6 +2381,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: nextStatus,
       alasanBatal: mode === 'BATALKAN' ? `[HR] ${cleanReason}` : permohonan.alasanBatal,
       kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
+      rincianPotongKuota: permohonan.jenisCuti === 'CUTI_TAHUNAN' && nextQuotaFlag ? nextRincianPotong : undefined,
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
@@ -2484,8 +2524,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
     let dampakKuota = 'Hak cuti tetap utuh (tidak terpotong)';
     if (wasDeducted) {
-      adjustAnnualQuotaAtomically(permohonan.pegawaiId, -permohonan.jumlahHari);
-      dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari secara atomik`;
+      const returned = rollbackAnnualQuotaFifo(permohonan.pegawaiId, permohonan);
+      dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari ke bucket asal (${formatFifoDeductionText(returned)})`;
     }
 
     const kadilmiltiApproval: TanggapanApproval = {
@@ -2520,6 +2560,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: hasil,
       alasanBatal: hasil === 'DIBATALKAN' ? `[PENCABUTAN RESMI] ${cleanReason}` : permohonan.alasanBatal,
       kuotaSudahDipotong: false,
+      rincianPotongKuota: undefined,
       keputusanKadilmilti: kadilmiltiApproval,
       metadataPenangguhan: nextMeta,
       pengajuanPembatalan: permohonan.pengajuanPembatalan && hasActiveCancellationRequest(permohonan)

@@ -17,6 +17,11 @@ import {
   canUserViewOrPrintPermohonan,
   getSubordinateHierarchy
 } from '../utils/approvalUtils';
+import {
+  computeAnnualLeaveBalance,
+  rollbackFifoDeduction,
+  formatFifoDeductionText
+} from '../utils/leaveBalanceUtils';
 
 interface PrintProps {
   selectedId?: string;
@@ -353,27 +358,30 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId, setActiveTab 
   const cutiDetails = getJenisCutiDetails(activePermohonan.jenisCuti, activePermohonan.tanggalMulai);
 
   const kuotaCuti = applicantObj?.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 };
-  const initialN1 = kuotaCuti.tahunLalu ?? 6;
-  const initialN = kuotaCuti.tahunIni ?? 12;
-  const initialN2 = kuotaCuti.tahunSebelumnya ?? 0;
+  const currentBalance = computeAnnualLeaveBalance(kuotaCuti);
 
-  const usedTotal = kuotaCuti.terpakai ?? 0;
+  // Restore this request's FIFO deduction when already deducted so Section V shows accurate pre-request balances
+  const preRequestBalance = isQuotaCurrentlyDeducted(activePermohonan)
+    ? computeAnnualLeaveBalance(
+        rollbackFifoDeduction(kuotaCuti, activePermohonan.jumlahHari, activePermohonan.rincianPotongKuota).nextKuota
+      )
+    : currentBalance;
 
-  // Used days before this request was approved (if currently deducted, usedTotal includes current request)
-  const terpakaiSebelum = isQuotaCurrentlyDeducted(activePermohonan)
-    ? Math.max(0, usedTotal - activePermohonan.jumlahHari)
-    : usedTotal;
-
-  // Deduct sequentially: first from N-1 (tahun lalu), then N (tahun berjalan)
-  const usedFromN1 = Math.min(initialN1, terpakaiSebelum);
-  const sisaN1 = Math.max(0, initialN1 - usedFromN1);
-
-  const usedFromN = Math.max(0, terpakaiSebelum - initialN1);
-  const sisaN = Math.max(0, initialN - usedFromN);
+  const initialN2 = preRequestBalance.hakN2;
+  const sisaN1 = preRequestBalance.sisaN1;
+  const sisaN = preRequestBalance.sisaN;
 
   const sisaN1Text = sisaN1 > 0 ? `${numberToWords(sisaN1)} hari` : '-';
   const sisaNText = sisaN > 0 ? `${numberToWords(sisaN)} hari` : '-';
   const sisaN2Text = initialN2 > 0 ? `${numberToWords(initialN2)} hari` : '-';
+
+  const n1Keterangan = preRequestBalance.hasActiveSk
+    ? `${preRequestBalance.sumberN1Label}${preRequestBalance.isClampedByRealBalance ? ` (dibatasi sisa riil ${preRequestBalance.rawSisaN1} hr)` : ''}`
+    : `${sisaN1 > 0 ? 'Sisa Cuti Tahun Lalu' : 'Habis'} (${preRequestBalance.sumberN1Label})`;
+
+  const nKeterangan = activePermohonan.rincianPotongKuota && isQuotaCurrentlyDeducted(activePermohonan)
+    ? `Hak Cuti Berjalan (Potong FIFO: ${formatFifoDeductionText(activePermohonan.rincianPotongKuota)})`
+    : 'Hak Cuti Berjalan';
 
   const isCutiTahunan = (activePermohonan.jenisCuti || '').toLowerCase().includes('tahunan');
   const isCutiSakit = (activePermohonan.jenisCuti || '').toLowerCase().includes('sakit');
@@ -780,12 +788,12 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId, setActiveTab 
                   <tr className="border-b border-slate-900">
                     <td className="p-0.5 border-r border-slate-900 text-center font-mono">N-1 ({yearN1})</td>
                     <td className="p-0.5 border-r border-slate-900 text-center font-medium">{sisaN1Text}</td>
-                    <td className="p-0.5 border-r border-slate-900 text-slate-600">{sisaN1 > 0 ? 'Sisa Cuti Tahun Lalu' : 'Habis'}</td>
+                    <td className="p-0.5 border-r border-slate-900 text-slate-700 text-[10px] leading-tight">{n1Keterangan}</td>
                   </tr>
                   <tr className="border-b border-slate-900 font-bold">
                     <td className="p-0.5 border-r border-slate-900 text-center font-mono">N ({yearN})</td>
                     <td className="p-0.5 border-r border-slate-900 text-center">{sisaNText}</td>
-                    <td className="p-0.5 border-r border-slate-900">Hak Cuti Berjalan</td>
+                    <td className="p-0.5 border-r border-slate-900 text-[10px] leading-tight">{nKeterangan}</td>
                   </tr>
                 </tbody>
               </table>

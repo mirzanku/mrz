@@ -14,6 +14,11 @@ import {
   canApplicantRequestCancellation,
   getSuspensionMetadata
 } from '../utils/approvalUtils';
+import {
+  computeAnnualLeaveBalance,
+  previewFifoSplit,
+  formatFifoDeductionText
+} from '../utils/leaveBalanceUtils';
 import { 
   FilePlus, 
   Calendar, 
@@ -119,12 +124,15 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
                  isPendingStatus(p))
     .reduce((sum, p) => sum + (p.jumlahHari || 0), 0);
 
-  // Regulation BKN No. 7/2021 Angka III.A.8: Sisa cuti N-1 maksimal 6 hari kerja
-  const validTahunLalu = Math.min(currentUser.kuotaCuti.tahunLalu || 0, 6);
-  // Sisa kuota efektif setelah dikurangi cuti yang telah disetujui (terpakai) dan cuti tahunan yang sedang berjalan dalam pipeline
-  const totalHakCuti = currentUser.kuotaCuti.tahunIni + validTahunLalu;
-  const sisaQuota = Math.max(0, totalHakCuti - (currentUser.kuotaCuti.terpakai + pendingAnnualLeaveDays));
+  // Conditional N-1 carry-over / SK Penangguhan + FIFO bucket balance
+  const myBalance = computeAnnualLeaveBalance(currentUser.kuotaCuti);
+  const validTahunLalu = myBalance.diakuiN1;
+  const totalHakCuti = myBalance.totalHak;
+  const sisaQuota = Math.max(0, myBalance.sisaTotal - pendingAnnualLeaveDays);
   const isOverQuota = jenisCuti === 'CUTI_TAHUNAN' && jumlahHari > sisaQuota;
+  const fifoPreview = jenisCuti === 'CUTI_TAHUNAN' && jumlahHari > 0
+    ? previewFifoSplit(currentUser.kuotaCuti, jumlahHari)
+    : null;
 
   // Identify supervisor
   const atasanLangsung = pegawaiList.find(p => p.id === currentUser.atasanLangsungId);
@@ -356,6 +364,7 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
           <div className="text-right bg-amber-50 px-3 py-2 rounded-xl border border-amber-200 shrink-0">
             <span className="text-[10px] text-amber-800 uppercase font-semibold block">Sisa Cuti Tahunan</span>
             <span className="text-base font-black text-amber-900">{sisaQuota} Hari Kerja</span>
+            <span className="text-[9px] text-amber-700 font-semibold block">{myBalance.sumberN1ShortLabel}</span>
           </div>
 
           <div className="bg-slate-100 p-1 rounded-xl flex items-center gap-1 border border-slate-200">
@@ -390,17 +399,31 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
         <Info className="w-5 h-5 text-[#023e8a] shrink-0 mt-0.5 sm:mt-0" />
         <div className="space-y-1">
           <div>
-            <span className="font-bold">Ketentuan Kuota Cuti BKN No. 7/2021:</span> Hak Cuti Berjalan (N: {currentUser.kuotaCuti.tahunIni} hari) + Hak Tahun Lalu (N-1: {currentUser.kuotaCuti.tahunLalu} hari, diakui maks. 6 hari) = <span className="font-semibold text-slate-900">{totalHakCuti} hari kerja</span>.
+            <span className="font-bold">Ketentuan Kuota Cuti (FIFO N-1 → N):</span> Hak Tahun Berjalan (N: {myBalance.hakN} hr) + Hak Tahun Lalu (N-1: {validTahunLalu} hr dari sisa riil {myBalance.rawSisaN1} hr) = <span className="font-semibold text-slate-900">{totalHakCuti} hari kerja</span>.
+            <span className={`ml-1.5 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+              myBalance.hasActiveSk
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-white text-slate-700 border-slate-300'
+            }`}>
+              {myBalance.sumberN1Label}
+            </span>
           </div>
+          {myBalance.isClampedByRealBalance && (
+            <div className="text-[11px] text-amber-800">
+              * Jumlah hari pada SK Penangguhan ({myBalance.skHariDiminta} hr) dibatasi ke sisa riil N-1 ({myBalance.rawSisaN1} hr).
+            </div>
+          )}
           <div className="text-[11px] text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
-            <span>Disetujui/Terpakai: <strong className="text-slate-900">{currentUser.kuotaCuti.terpakai} hari</strong></span>
+            <span>Sisa N-1: <strong className="text-slate-900">{myBalance.sisaN1} hr</strong></span>
+            <span>Sisa N: <strong className="text-slate-900">{myBalance.sisaN} hr</strong></span>
+            <span>Terpakai: <strong className="text-slate-900">{myBalance.terpakaiTotal} hr</strong> (N-1: {myBalance.terpakaiN1}, N: {myBalance.terpakaiN})</span>
             {pendingAnnualLeaveDays > 0 && (
               <span className="text-amber-800 font-semibold bg-amber-100/80 px-2 py-0.2 rounded border border-amber-300">
                 Sedang Diproses: {pendingAnnualLeaveDays} hari
               </span>
             )}
-            <span>Sisa Kuota Efektif: <strong className="text-[#023e8a] font-bold text-xs">{sisaQuota} hari</strong></span>
-            <span className="text-emerald-700">✓ Jika dibatalkan atau ditolak, kuota tetap utuh.</span>
+            <span>Sisa Efektif: <strong className="text-[#023e8a] font-bold text-xs">{sisaQuota} hari</strong></span>
+            <span className="text-emerald-700">✓ Jika dibatalkan/dicabut, kuota kembali ke bucket asal.</span>
           </div>
         </div>
       </div>
@@ -646,8 +669,15 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
                       </div>
                     ) : (
                       jenisCuti === 'CUTI_TAHUNAN' && (
-                        <div className="text-[11px] text-emerald-800 font-normal mt-0.5">
-                          ✓ Sisa kuota cuti tahunan setelah pengajuan ini disetujui: <strong className="font-bold text-emerald-900">{Math.max(0, sisaQuota - jumlahHari)} hari kerja</strong>.
+                        <div className="text-[11px] text-emerald-800 font-normal mt-0.5 space-y-0.5">
+                          <div>
+                            ✓ Sisa kuota cuti tahunan setelah pengajuan ini disetujui: <strong className="font-bold text-emerald-900">{Math.max(0, sisaQuota - jumlahHari)} hari kerja</strong>.
+                          </div>
+                          {fifoPreview && (
+                            <div className="text-[10px] text-slate-700">
+                              Estimasi pemotongan FIFO (N-1 → N): <strong className="text-slate-900">{formatFifoDeductionText(fifoPreview)}</strong> • Sumber N-1: {myBalance.sumberN1Label}
+                            </div>
+                          )}
                         </div>
                       )
                     )}

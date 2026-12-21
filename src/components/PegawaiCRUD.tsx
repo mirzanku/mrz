@@ -1,9 +1,188 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { Pegawai, KategoriPegawai, Role } from '../types';
+import { Pegawai, KategoriPegawai, Role, KuotaCuti } from '../types';
 import { UserPlus, Search, Edit3, Trash2, Filter, Shield, UserCheck, Layers, X, Check, RefreshCw, AlertCircle, MessageSquare } from 'lucide-react';
 import { uploadFileToServer } from '../services/apiService';
 import { isValidWhatsAppNumber, normalizeWhatsAppNumber } from '../utils/phoneUtils';
+import { computeAnnualLeaveBalance } from '../utils/leaveBalanceUtils';
+
+interface KuotaCutiEditorProps {
+  value: KuotaCuti;
+  onChange: (next: KuotaCuti) => void;
+}
+
+const KuotaCutiEditor: React.FC<KuotaCutiEditorProps> = ({ value, onChange }) => {
+  const safeKuota: KuotaCuti = value || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 };
+  const sk = safeKuota.skPenangguhan || {
+    aktif: false,
+    nomorSk: '',
+    tanggalSk: '',
+    jumlahHari: safeKuota.tahunLalu || 0,
+    clampKeSisaRiil: true,
+    catatan: ''
+  };
+  const balance = computeAnnualLeaveBalance(safeKuota);
+
+  const updateSk = (patch: Partial<typeof sk>) => {
+    onChange({
+      ...safeKuota,
+      skPenangguhan: {
+        ...sk,
+        ...patch
+      }
+    });
+  };
+
+  return (
+    <div className="col-span-1 md:col-span-2 p-3.5 bg-amber-50/60 border border-amber-200/80 rounded-xl space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-bold text-amber-900">
+          Pengaturan Kuota Cuti (FIFO N-1 → N &amp; SK Penangguhan)
+        </span>
+        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+          balance.hasActiveSk
+            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+            : 'bg-white text-slate-700 border-amber-300'
+        }`}>
+          {balance.sumberN1Label}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-3 gap-3">
+        <div>
+          <label className="block text-[11px] font-medium text-slate-600 mb-1">Cuti Tahun Ini (N)</label>
+          <input
+            type="number"
+            min={0}
+            max={30}
+            value={safeKuota.tahunIni ?? 12}
+            onChange={e => onChange({ ...safeKuota, tahunIni: parseInt(e.target.value, 10) || 0 })}
+            className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
+          />
+        </div>
+        <div>
+          <label className="block text-[11px] font-medium text-slate-600 mb-1">Sisa Riil Thn Lalu (N-1)</label>
+          <input
+            type="number"
+            min={0}
+            max={24}
+            value={safeKuota.tahunLalu ?? 6}
+            onChange={e => onChange({ ...safeKuota, tahunLalu: parseInt(e.target.value, 10) || 0 })}
+            className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
+          />
+        </div>
+        <div>
+          <label className="block text-[11px] font-medium text-slate-600 mb-1">Total Terpakai</label>
+          <input
+            type="number"
+            min={0}
+            max={36}
+            value={safeKuota.terpakai ?? 0}
+            onChange={e => onChange({ ...safeKuota, terpakai: parseInt(e.target.value, 10) || 0 })}
+            className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
+          />
+        </div>
+      </div>
+
+      {/* Conditional SK Penangguhan Config */}
+      <div className="pt-2 border-t border-amber-200/80 space-y-2.5">
+        <label className="flex items-start gap-2 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={Boolean(sk.aktif)}
+            onChange={e => updateSk({ aktif: e.target.checked })}
+            className="mt-0.5 rounded border-amber-400 text-[#023e8a] focus:ring-[#023e8a]"
+          />
+          <span className="text-[11px] font-semibold text-slate-800 leading-snug">
+            Aktifkan SK Penangguhan N-1
+            <span className="block text-[10px] font-normal text-slate-600">
+              Jika tidak aktif, saldo pindahan N-1 otomatis = min(sisa tahun lalu, 6 hari kerja). Jika aktif, N-1 mengikuti jumlah hari pada SK penangguhan.
+            </span>
+          </span>
+        </label>
+
+        {sk.aktif && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-2.5 bg-white rounded-lg border border-emerald-200">
+            <div>
+              <label className="block text-[10px] font-semibold text-slate-600 mb-1">Nomor SK Penangguhan</label>
+              <input
+                type="text"
+                placeholder="Contoh: SK-01/KPMT/2026"
+                value={sk.nomorSk}
+                onChange={e => updateSk({ nomorSk: e.target.value })}
+                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-semibold text-slate-600 mb-1">Tanggal SK</label>
+              <input
+                type="date"
+                value={sk.tanggalSk}
+                onChange={e => updateSk({ tanggalSk: e.target.value })}
+                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-semibold text-slate-600 mb-1">Jumlah Hari di SK</label>
+              <input
+                type="number"
+                min={0}
+                max={24}
+                value={sk.jumlahHari}
+                onChange={e => updateSk({ jumlahHari: parseInt(e.target.value, 10) || 0 })}
+                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+              />
+            </div>
+            <label className="sm:col-span-3 flex items-center gap-2 text-[10px] text-slate-700 cursor-pointer select-none pt-0.5">
+              <input
+                type="checkbox"
+                checked={sk.clampKeSisaRiil !== false}
+                onChange={e => updateSk({ clampKeSisaRiil: e.target.checked })}
+                className="rounded border-slate-300 text-[#023e8a] focus:ring-[#023e8a]"
+              />
+              <span>
+                Batasi (clamp) ke sisa riil tahun lalu ({balance.rawSisaN1} hr) agar tidak melebihi sisa sebenarnya
+              </span>
+            </label>
+            <div className="sm:col-span-3">
+              <input
+                type="text"
+                placeholder="Catatan SK penangguhan (opsional)"
+                value={sk.catatan || ''}
+                onChange={e => updateSk({ catatan: e.target.value })}
+                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+              />
+            </div>
+            {(!sk.nomorSk.trim() || (sk.jumlahHari || 0) <= 0) && (
+              <div className="sm:col-span-3 text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                Isi Nomor SK dan Jumlah Hari (&gt; 0) agar aturan SK Penangguhan aktif; jika kosong sistem memakai otomatis maks. 6 hari.
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Live Preview */}
+      <div className="p-2.5 bg-white/90 rounded-lg border border-amber-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
+        <div className="text-slate-700">
+          Diakui N-1: <strong className="text-slate-900">{balance.diakuiN1} hr</strong>
+          <span className="mx-1.5 text-slate-300">•</span>
+          Sisa N-1: <strong className="text-amber-700">{balance.sisaN1} hr</strong>
+          <span className="mx-1.5 text-slate-300">•</span>
+          Sisa N: <strong className="text-[#023e8a]">{balance.sisaN} hr</strong>
+        </div>
+        <div className="font-bold text-slate-900">
+          Total Sisa: <span className="text-amber-700">{balance.sisaTotal} Hari</span>
+        </div>
+        {balance.isClampedByRealBalance && (
+          <div className="w-full text-[10px] text-amber-800">
+            * Hari SK ({balance.skHariDiminta} hr) di-clamp ke sisa riil tahun lalu ({balance.rawSisaN1} hr).
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
 
 export const PegawaiCRUD: React.FC = () => {
   const { pegawaiList, addPegawai, updatePegawai, deletePegawai } = useApp();
@@ -226,8 +405,8 @@ export const PegawaiCRUD: React.FC = () => {
             <tbody className="divide-y divide-slate-100 text-xs">
               {filteredList.map((p) => {
                 const atasan = pegawaiList.find(a => a.id === p.atasanLangsungId);
-                const kuota = p.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 };
-                const sisa = kuota.tahunIni + kuota.tahunLalu - kuota.terpakai;
+                const balance = computeAnnualLeaveBalance(p.kuotaCuti);
+                const sisa = balance.sisaTotal;
                 return (
                   <tr key={p.id} className="hover:bg-slate-50/80 transition">
                     <td className="p-3.5 font-mono text-slate-700 font-semibold">{p.nipNrp}</td>
@@ -265,7 +444,16 @@ export const PegawaiCRUD: React.FC = () => {
                     </td>
                     <td className="p-3.5">
                       <span className="font-bold text-amber-600">{sisa} Hari</span>
-                      <span className="text-[10px] text-slate-400 block">(N: {kuota.tahunIni}, Terpakai: {kuota.terpakai})</span>
+                      <span className="text-[10px] text-slate-500 block">
+                        N-1: {balance.sisaN1}/{balance.diakuiN1} • N: {balance.sisaN}/{balance.hakN}
+                      </span>
+                      <span className={`mt-0.5 inline-flex items-center text-[9px] font-bold px-1.5 py-0.5 rounded border ${
+                        balance.hasActiveSk
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}>
+                        {balance.sumberN1ShortLabel}
+                      </span>
                     </td>
                     <td className="p-3.5">
                       <span className="bg-slate-100 text-slate-800 font-mono text-[10px] font-bold px-2 py-0.5 rounded border border-slate-300 uppercase">
@@ -456,56 +644,11 @@ export const PegawaiCRUD: React.FC = () => {
                   </select>
                 </div>
 
-                {/* Kuota Cuti Inputs */}
-                <div className="col-span-1 md:col-span-2 p-3 bg-amber-50/60 border border-amber-200/80 rounded-xl space-y-2">
-                  <span className="block text-xs font-bold text-amber-900">
-                    Pengaturan Kuota Cuti (Sisa Hak Cuti)
-                  </span>
-                  <div className="grid grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Cuti Tahun Ini (N)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={30}
-                        value={formData.kuotaCuti?.tahunIni ?? 12}
-                        onChange={e => setFormData({
-                          ...formData,
-                          kuotaCuti: { ...formData.kuotaCuti, tahunIni: parseInt(e.target.value) || 0 }
-                        })}
-                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Sisa Cuti Thn Lalu (N-1)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={18}
-                        value={formData.kuotaCuti?.tahunLalu ?? 6}
-                        onChange={e => setFormData({
-                          ...formData,
-                          kuotaCuti: { ...formData.kuotaCuti, tahunLalu: parseInt(e.target.value) || 0 }
-                        })}
-                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Cuti Terpakai</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={30}
-                        value={formData.kuotaCuti?.terpakai ?? 0}
-                        onChange={e => setFormData({
-                          ...formData,
-                          kuotaCuti: { ...formData.kuotaCuti, terpakai: parseInt(e.target.value) || 0 }
-                        })}
-                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
-                      />
-                    </div>
-                  </div>
-                </div>
+                {/* Kuota Cuti & SK Penangguhan Inputs */}
+                <KuotaCutiEditor
+                  value={formData.kuotaCuti}
+                  onChange={(nextKuota) => setFormData({ ...formData, kuotaCuti: nextKuota })}
+                />
 
                 <div className="col-span-1 md:col-span-2 space-y-3 pt-2 border-t border-slate-200">
                   <div>
@@ -748,65 +891,11 @@ export const PegawaiCRUD: React.FC = () => {
                   </select>
                 </div>
 
-                {/* Kuota Cuti Inputs Edit */}
-                <div className="col-span-1 md:col-span-2 p-3 bg-amber-50/60 border border-amber-200/80 rounded-xl space-y-2">
-                  <span className="block text-xs font-bold text-amber-900">
-                    Pengaturan Sisa Cuti Tahun Ini (N) & Sisa Tahun Lalu (N-1)
-                  </span>
-                  <div className="grid grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Cuti Tahun Ini (N)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={30}
-                        value={editingPegawai.kuotaCuti?.tahunIni ?? 12}
-                        onChange={e => setEditingPegawai({
-                          ...editingPegawai,
-                          kuotaCuti: {
-                            ...(editingPegawai.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }),
-                            tahunIni: parseInt(e.target.value) || 0
-                          }
-                        })}
-                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Sisa Cuti Thn Lalu (N-1)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={18}
-                        value={editingPegawai.kuotaCuti?.tahunLalu ?? 6}
-                        onChange={e => setEditingPegawai({
-                          ...editingPegawai,
-                          kuotaCuti: {
-                            ...(editingPegawai.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }),
-                            tahunLalu: parseInt(e.target.value) || 0
-                          }
-                        })}
-                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Cuti Terpakai</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={30}
-                        value={editingPegawai.kuotaCuti?.terpakai ?? 0}
-                        onChange={e => setEditingPegawai({
-                          ...editingPegawai,
-                          kuotaCuti: {
-                            ...(editingPegawai.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }),
-                            terpakai: parseInt(e.target.value) || 0
-                          }
-                        })}
-                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800"
-                      />
-                    </div>
-                  </div>
-                </div>
+                {/* Kuota Cuti & SK Penangguhan Inputs Edit */}
+                <KuotaCutiEditor
+                  value={editingPegawai.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 }}
+                  onChange={(nextKuota) => setEditingPegawai({ ...editingPegawai, kuotaCuti: nextKuota })}
+                />
 
                 <div className="col-span-1 md:col-span-2 space-y-3 pt-2 border-t border-slate-200">
                   <div>

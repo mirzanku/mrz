@@ -15,6 +15,7 @@ import {
   getSuspensionMetadata,
   getSubordinateHierarchy
 } from '../utils/approvalUtils';
+import { computeAnnualLeaveBalance } from '../utils/leaveBalanceUtils';
 import { JenisAksiPembatalan } from '../types';
 import { 
   CalendarCheck2, 
@@ -104,10 +105,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
     .filter(p => p.pegawaiId === currentUser.id && p.jenisCuti === 'CUTI_TAHUNAN' && isPendingStatus(p))
     .reduce((sum, p) => sum + (p.jumlahHari || 0), 0);
 
-  // Peraturan BKN No. 7/2021 Angka III.A.8: N-1 maksimal 6 hari kerja
-  const validNMinus1 = Math.min(currentUser.kuotaCuti.tahunLalu || 0, 6);
-  const totalHakCutiTahunan = currentUser.kuotaCuti.tahunIni + validNMinus1;
-  const sisaCutiTahunanSistem = Math.max(0, totalHakCutiTahunan - currentUser.kuotaCuti.terpakai);
+  // Conditional N-1 carry-over / SK Penangguhan + FIFO bucket balance
+  const myBalance = computeAnnualLeaveBalance(currentUser.kuotaCuti);
+  const totalHakCutiTahunan = myBalance.totalHak;
+  const sisaCutiTahunanSistem = myBalance.sisaTotal;
   const sisaCutiTahunanEfektif = Math.max(0, sisaCutiTahunanSistem - pendingMyAnnualLeaves);
 
   // Filtered requests list according to account authority
@@ -356,11 +357,20 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                 type="button"
                 onClick={() => setShowQuotaTooltip(!showQuotaTooltip)}
                 className="text-[11px] text-amber-200/90 hover:text-white font-medium inline-flex items-center gap-1 underline decoration-dotted decoration-amber-400/80 cursor-pointer transition"
-                title="Klik untuk melihat penjelasan regulasi BKN"
+                title="Klik untuk melihat penjelasan regulasi BKN & sumber saldo N-1"
               >
-                <span>N: {currentUser.kuotaCuti.tahunIni} | N-1: {currentUser.kuotaCuti.tahunLalu} (diakui: {validNMinus1}) | Terpakai: {currentUser.kuotaCuti.terpakai}</span>
+                <span>N: {myBalance.sisaN}/{myBalance.hakN} | N-1: {myBalance.sisaN1}/{myBalance.diakuiN1} | Terpakai: {myBalance.terpakaiTotal}</span>
                 <Info className="w-3 h-3 text-amber-300 shrink-0" />
               </button>
+              <div className="mt-1 flex justify-end">
+                <span className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                  myBalance.hasActiveSk
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                    : 'bg-slate-800/70 text-amber-200 border-amber-400/30'
+                }`}>
+                  {myBalance.sumberN1Label}
+                </span>
+              </div>
 
               {/* Interactive Tooltip Card */}
               {showQuotaTooltip && (
@@ -371,7 +381,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                     <div className="flex items-center gap-2">
                       <BookOpen className="w-4 h-4 text-amber-400" />
                       <span className="font-bold text-xs text-amber-400">
-                        Regulasi Cuti Tahunan (Peraturan BKN No. 7/2021)
+                        Regulasi Cuti Tahunan (BKN 7/2021 &amp; FIFO)
                       </span>
                     </div>
                     <button
@@ -385,32 +395,48 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
 
                   <div className="text-xs space-y-2 text-slate-300 leading-relaxed">
                     <div className="p-2.5 bg-slate-900/90 rounded-xl border border-slate-800">
-                      <div className="flex items-center justify-between">
-                        <strong className="text-amber-300 text-[11px]">N (Hak Cuti Tahun Berjalan):</strong>
-                        <span className="text-amber-400 font-bold font-mono text-[11px]">{currentUser.kuotaCuti.tahunIni} Hari</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-amber-300 text-[11px]">N-1 (Sisa Tahun Lalu — Dipotong Pertama):</strong>
+                        <span className="text-amber-400 font-bold font-mono text-[11px] whitespace-nowrap">
+                          {myBalance.sisaN1} / {myBalance.diakuiN1} Hr
+                        </span>
                       </div>
                       <p className="text-[10px] text-slate-300 mt-1">
-                        PNS / ASN berhak atas cuti tahunan sebanyak 12 hari kerja setiap tahun berjalan (Angka III.A.1 BKN 7/2021).
+                        Sumber: <strong className={myBalance.hasActiveSk ? 'text-emerald-300' : 'text-amber-200'}>{myBalance.sumberN1Label}</strong>. Sisa riil tahun lalu: {myBalance.rawSisaN1} hari.
+                        {myBalance.isClampedByRealBalance && (
+                          <span className="block text-amber-300 mt-0.5">
+                            * Hari SK ({myBalance.skHariDiminta} hr) dibatasi ke sisa riil tahun lalu ({myBalance.rawSisaN1} hr).
+                          </span>
+                        )}
+                        {myBalance.isAutoCappedAt6 && (
+                          <span className="block text-slate-400 mt-0.5">
+                            * Tanpa SK penangguhan aktif, saldo pindahan otomatis dibatasi maks. 6 hari kerja.
+                          </span>
+                        )}
                       </p>
                     </div>
 
                     <div className="p-2.5 bg-slate-900/90 rounded-xl border border-slate-800">
-                      <div className="flex items-center justify-between">
-                        <strong className="text-amber-300 text-[11px]">N-1 (Sisa Cuti Tahun Sebelumnya):</strong>
-                        <span className="text-amber-400 font-bold font-mono text-[11px]">{currentUser.kuotaCuti.tahunLalu} Hari (Diakui: {validNMinus1} Hari)</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-amber-300 text-[11px]">N (Hak Tahun Berjalan):</strong>
+                        <span className="text-amber-400 font-bold font-mono text-[11px] whitespace-nowrap">
+                          {myBalance.sisaN} / {myBalance.hakN} Hr
+                        </span>
                       </div>
                       <p className="text-[10px] text-slate-300 mt-1">
-                        Sisa hak cuti tahun sebelumnya yang belum diambil dapat digunakan tahun ini maksimal 6 hari kerja (Angka III.A.8 BKN 7/2021). Akumulasi maksimal N + N-1 = 18 hari kerja.
+                        Total hak aktif N + N-1 = {totalHakCutiTahunan} hari kerja. Pemotongan memakai metode <strong>FIFO</strong> (bucket N-1 habis terlebih dahulu sebelum bucket N).
                       </p>
                     </div>
 
                     <div className="p-2.5 bg-slate-900/90 rounded-xl border border-slate-800">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <strong className="text-amber-300 text-[11px]">Terpakai (Telah Disetujui Pimpinan):</strong>
-                        <span className="text-rose-400 font-bold font-mono text-[11px]">{currentUser.kuotaCuti.terpakai} Hari</span>
+                        <span className="text-rose-400 font-bold font-mono text-[11px] whitespace-nowrap">
+                          {myBalance.terpakaiTotal} Hari
+                        </span>
                       </div>
                       <p className="text-[10px] text-slate-300 mt-1">
-                        Hanya cuti tahunan yang telah disetujui resmi oleh Kadilmilti yang memotong kuota. Cuti Sakit, Cuti Melahirkan, dan Cuti Alasan Penting tidak memotong cuti tahunan.
+                        Rincian FIFO: N-1 terpakai <strong className="text-white">{myBalance.terpakaiN1} hr</strong> • N terpakai <strong className="text-white">{myBalance.terpakaiN} hr</strong>. Jika cuti dibatalkan/dicabut, hari dikembalikan ke bucket asal.
                       </p>
                     </div>
 
@@ -1128,8 +1154,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
               <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
                 {mySubordinates.map(sub => {
                   const subLeaves = permohonanList.filter(p => p.pegawaiId === sub.id && (p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN'));
-                  const subKuota = sub.kuotaCuti || { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 };
-                  const sisa = subKuota.tahunIni + subKuota.tahunLalu - subKuota.terpakai;
+                  const subBalance = computeAnnualLeaveBalance(sub.kuotaCuti);
+                  const sisa = subBalance.sisaTotal;
                   const depth = subordinateDepthById[sub.id] || 1;
                   return (
                     <div key={sub.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-3 hover:bg-slate-100/70 transition">
@@ -1143,6 +1169,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-500 truncate">{sub.jabatan}</div>
+                        <div className="text-[9px] text-slate-500 truncate">
+                          N-1: {subBalance.sisaN1}/{subBalance.diakuiN1} • {subBalance.sumberN1ShortLabel}
+                        </div>
                       </div>
                       <div className="text-right shrink-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200/80 shadow-2xs space-y-0.5">
                         <span className="text-[11px] font-extrabold text-amber-700 leading-tight block whitespace-nowrap">Sisa: {sisa} hr</span>
