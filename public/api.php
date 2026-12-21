@@ -706,6 +706,7 @@ try {
     if ($action === 'update_status') {
         $permohonanId = $inputData['permohonan_id'] ?? ($_POST['permohonan_id'] ?? '');
         $status = $inputData['status'] ?? ($_POST['status'] ?? '');
+        $keputusan = $inputData['keputusan'] ?? ($_POST['keputusan'] ?? $status);
         $catatan = $inputData['catatan'] ?? ($_POST['catatan'] ?? null);
         $approverId = $inputData['approver_id'] ?? ($_POST['approver_id'] ?? null);
         $level = $inputData['level'] ?? ($_POST['level'] ?? '');
@@ -735,7 +736,7 @@ try {
 
         if (!empty($approverId) && !empty($level)) {
             $stmtLog = $pdo->prepare("INSERT INTO approval_history (permohonan_id, pegawai_id, level, keputusan, catatan) VALUES (?, ?, ?, ?, ?)");
-            $stmtLog->execute([$permohonanId, $approverId, $level, $status, $catatan]);
+            $stmtLog->execute([$permohonanId, $approverId, $level, $keputusan, $catatan]);
         }
 
         echo json_encode(["status" => "success", "success" => true, "message" => "Status permohonan berhasil diperbarui di database MySQL."]);

@@ -172,27 +172,51 @@ const ensureDefaultCredentials = (list: Pegawai[]): Pegawai[] => {
   return updated;
 };
 
-const enrichPermohonanList = (rawPermohonans: any[], currentPegawaiList: Pegawai[]): PermohonanCuti[] => {
+const normalizeKeputusan = (val: any): 'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK' | null => {
+  if (!val) return null;
+  const s = String(val).toUpperCase();
+  if (s === 'SETUJU' || s === 'DISETUJUI') return 'SETUJU';
+  if (s === 'SETUJU_PERUBAHAN' || s === 'DISETUJUI_DENGAN_PERUBAHAN') return 'SETUJU_PERUBAHAN';
+  if (s === 'TANGGUHKAN' || s === 'DITANGGUHKAN') return 'TANGGUHKAN';
+  if (s === 'TOLAK' || s === 'DITOLAK' || s === 'TIDAK_DISETUJUI') return 'TOLAK';
+  return null;
+};
+
+const enrichPermohonanList = (
+  rawPermohonans: any[],
+  currentPegawaiList: Pegawai[],
+  rawApprovalLogs: any[] = [],
+  existingPermohonanList: PermohonanCuti[] = []
+): PermohonanCuti[] => {
   return rawPermohonans.map(raw => {
+    const existingItem = existingPermohonanList.find(e => e.id === raw.id);
+    const logsForItem = (rawApprovalLogs || []).filter(
+      l => (l.permohonan_id || l.permohonanId) === raw.id
+    );
+    const findLatestLog = (levels: string[]) =>
+      logsForItem.find(l => levels.includes(String(l.level || '').toUpperCase()));
+
     // Map snake_case from MySQL database to camelCase properties for PermohonanCuti
     const item: any = {
+      ...(existingItem || {}),
+      ...raw,
       id: raw.id,
-      nomorSurat: raw.nomorSurat || raw.nomor_surat || '',
-      pegawaiId: raw.pegawaiId || raw.pegawai_id || '',
-      namaPegawai: raw.namaPegawai || raw.nama_pegawai || '',
-      nipNrp: raw.nipNrp || raw.nip_nrp || '',
-      pangkatGolongan: raw.pangkatGolongan || raw.pangkat_golongan || '',
-      jabatan: raw.jabatan || '',
-      unitBagian: raw.unitBagian || raw.unit_bagian || '',
-      jenisCuti: raw.jenisCuti || raw.jenis_cuti || '',
-      alasanCuti: raw.alasanCuti || raw.alasan_cuti || '',
-      tanggalMulai: raw.tanggalMulai || raw.tanggal_mulai || '',
-      tanggalSelesai: raw.tanggalSelesai || raw.tanggal_selesai || '',
-      jumlahHari: typeof raw.jumlahHari === 'number' ? raw.jumlahHari : (typeof raw.jumlah_hari === 'number' ? raw.jumlah_hari : Number(raw.jumlah_hari || 1)),
-      alamatSelamaCuti: raw.alamatSelamaCuti || raw.alamat_selama_cuti || '',
-      noHpSelamaCuti: raw.noHpSelamaCuti || raw.no_hp_selama_cuti || '',
-      plhPegawaiId: raw.plhPegawaiId || raw.plh_pegawai_id || null,
-      status: raw.status || 'MENUNGGU_VERIFIKASI_HR',
+      nomorSurat: raw.nomorSurat || raw.nomor_surat || existingItem?.nomorSurat || '',
+      pegawaiId: raw.pegawaiId || raw.pegawai_id || existingItem?.pegawaiId || '',
+      namaPegawai: raw.namaPegawai || raw.nama_pegawai || existingItem?.namaPegawai || '',
+      nipNrp: raw.nipNrp || raw.nip_nrp || existingItem?.nipNrp || '',
+      pangkatGolongan: raw.pangkatGolongan || raw.pangkat_golongan || existingItem?.pangkatGolongan || '',
+      jabatan: raw.jabatan || existingItem?.jabatan || '',
+      unitBagian: raw.unitBagian || raw.unit_bagian || existingItem?.unitBagian || '',
+      jenisCuti: raw.jenisCuti || raw.jenis_cuti || existingItem?.jenisCuti || '',
+      alasanCuti: raw.alasanCuti || raw.alasan_cuti || existingItem?.alasanCuti || '',
+      tanggalMulai: raw.tanggalMulai || raw.tanggal_mulai || existingItem?.tanggalMulai || '',
+      tanggalSelesai: raw.tanggalSelesai || raw.tanggal_selesai || existingItem?.tanggalSelesai || '',
+      jumlahHari: typeof raw.jumlahHari === 'number' ? raw.jumlahHari : (typeof raw.jumlah_hari === 'number' ? raw.jumlah_hari : Number(raw.jumlah_hari || existingItem?.jumlahHari || 1)),
+      alamatSelamaCuti: raw.alamatSelamaCuti || raw.alamat_selama_cuti || existingItem?.alamatSelamaCuti || '',
+      noHpSelamaCuti: raw.noHpSelamaCuti || raw.no_hp_selama_cuti || existingItem?.noHpSelamaCuti || '',
+      plhPegawaiId: raw.plhPegawaiId || raw.plh_pegawai_id || existingItem?.plhPegawaiId || null,
+      status: raw.status || existingItem?.status || 'MENUNGGU_VERIFIKASI_HR',
       catatanVerifikasiHr: raw.catatanVerifikasiHr || raw.catatan_verifikasi_hr || '',
       tglVerifikasiHr: raw.tglVerifikasiHr || raw.tgl_verifikasi_hr || '',
       catatanAtasanLangsung: raw.catatanAtasanLangsung || raw.catatan_atasan_langsung || '',
@@ -205,19 +229,36 @@ const enrichPermohonanList = (rawPermohonans: any[], currentPegawaiList: Pegawai
     const applicant = currentPegawaiList.find(p => p.id === item.pegawaiId);
     const plhObj = item.plhPegawaiId ? currentPegawaiList.find(p => p.id === item.plhPegawaiId) : null;
 
-    // Dynamically reconstruct nested approval objects for progress bars & authorization flows
-    let verifikasiHr = item.verifikasiHr;
+    const hrLog = findLatestLog(['HR', 'VERIFIKASI_HR']);
+    const atasanLog = findLatestLog(['ATASAN_LANGSUNG', 'ATASAN']);
+    const kadilmiltiLog = findLatestLog(['KADILMILTI']);
+
     const tglHr = item.tglVerifikasiHr || item.tgl_verifikasi_hr;
-    if (!verifikasiHr && tglHr) {
-      const hrUser = currentPegawaiList.find(p => p.role === 'HR') || currentPegawaiList.find(p => p.role === 'ADMIN');
+    const tglAtasan = item.tglApprovalAtasanLangsung || item.tgl_approval_atasan_langsung;
+    const tglKadilmilti = item.tglKeputusanKadilmilti || item.tgl_keputusan_kadilmilti;
+
+    // Dynamically reconstruct nested approval objects for progress bars & authorization flows
+    let verifikasiHr = item.verifikasiHr || existingItem?.verifikasiHr;
+    if (!verifikasiHr && (tglHr || hrLog)) {
+      const hrUser =
+        (hrLog?.pegawai_id ? currentPegawaiList.find(p => p.id === hrLog.pegawai_id) : null) ||
+        currentPegawaiList.find(p => p.role === 'HR') ||
+        currentPegawaiList.find(p => p.role === 'ADMIN');
+      const hrKeputusan =
+        normalizeKeputusan(hrLog?.keputusan) ||
+        (!tglAtasan && !tglKadilmilti && item.status === 'DITANGGUHKAN'
+          ? 'TANGGUHKAN'
+          : !tglAtasan && !tglKadilmilti && item.status === 'DITOLAK'
+          ? 'TOLAK'
+          : 'SETUJU');
       verifikasiHr = {
-        olehPegawaiId: hrUser?.id || 'ADM01',
+        olehPegawaiId: hrUser?.id || hrLog?.pegawai_id || 'ADM01',
         namaPegawai: hrUser?.nama || 'Petugas HR / Kepegawaian',
         jabatan: hrUser?.jabatan || 'Kepegawaian',
         level: 'HR',
-        keputusan: ['DITOLAK', 'DITANGGUHKAN'].includes(item.status) ? 'TOLAK' : 'SETUJU',
-        catatan: item.catatanVerifikasiHr || item.catatan_verifikasi_hr || 'Diverifikasi oleh Kepegawaian',
-        tanggalAction: String(tglHr).slice(0, 19).replace('T', ' ')
+        keputusan: hrKeputusan,
+        catatan: item.catatanVerifikasiHr || item.catatan_verifikasi_hr || hrLog?.catatan || 'Diverifikasi oleh Kepegawaian',
+        tanggalAction: String(tglHr || hrLog?.created_at || '').slice(0, 19).replace('T', ' ')
       };
     } else if (!verifikasiHr && !['DRAFT', 'MENUNGGU_VERIFIKASI_HR'].includes(item.status)) {
       const hrUser = currentPegawaiList.find(p => p.role === 'HR') || currentPegawaiList.find(p => p.role === 'ADMIN');
@@ -232,18 +273,26 @@ const enrichPermohonanList = (rawPermohonans: any[], currentPegawaiList: Pegawai
       };
     }
 
-    let persetujuanAtasanLangsung = item.persetujuanAtasanLangsung;
-    const tglAtasan = item.tglApprovalAtasanLangsung || item.tgl_approval_atasan_langsung;
-    if (!persetujuanAtasanLangsung && tglAtasan) {
-      const atasan = applicant && applicant.atasanLangsungId ? currentPegawaiList.find(p => p.id === applicant.atasanLangsungId) : null;
+    let persetujuanAtasanLangsung = item.persetujuanAtasanLangsung || existingItem?.persetujuanAtasanLangsung;
+    if (!persetujuanAtasanLangsung && (tglAtasan || atasanLog)) {
+      const atasan =
+        (atasanLog?.pegawai_id ? currentPegawaiList.find(p => p.id === atasanLog.pegawai_id) : null) ||
+        (applicant && applicant.atasanLangsungId ? currentPegawaiList.find(p => p.id === applicant.atasanLangsungId) : null);
+      const atasanKeputusan =
+        normalizeKeputusan(atasanLog?.keputusan) ||
+        (!tglKadilmilti && !kadilmiltiLog && item.status === 'DITANGGUHKAN'
+          ? 'TANGGUHKAN'
+          : !tglKadilmilti && !kadilmiltiLog && item.status === 'DITOLAK'
+          ? 'TOLAK'
+          : 'SETUJU');
       persetujuanAtasanLangsung = {
-        olehPegawaiId: atasan?.id || 'ATASAN01',
+        olehPegawaiId: atasan?.id || atasanLog?.pegawai_id || 'ATASAN01',
         namaPegawai: atasan?.nama || 'Atasan Langsung',
         jabatan: atasan?.jabatan || 'Atasan',
         level: 'ATASAN_LANGSUNG',
-        keputusan: ['DITOLAK', 'DITANGGUHKAN'].includes(item.status) ? 'TOLAK' : 'SETUJU',
-        catatan: item.catatanAtasanLangsung || item.catatan_atasan_langsung || 'Disetujui oleh Atasan Langsung',
-        tanggalAction: String(tglAtasan).slice(0, 19).replace('T', ' ')
+        keputusan: atasanKeputusan,
+        catatan: item.catatanAtasanLangsung || item.catatan_atasan_langsung || atasanLog?.catatan || 'Pertimbangan Atasan Langsung',
+        tanggalAction: String(tglAtasan || atasanLog?.created_at || '').slice(0, 19).replace('T', ' ')
       };
     } else if (!persetujuanAtasanLangsung && !['DRAFT', 'MENUNGGU_VERIFIKASI_HR', 'MENUNGGU_ATASAN_LANGSUNG'].includes(item.status)) {
       const atasan = applicant && applicant.atasanLangsungId ? currentPegawaiList.find(p => p.id === applicant.atasanLangsungId) : null;
@@ -252,24 +301,35 @@ const enrichPermohonanList = (rawPermohonans: any[], currentPegawaiList: Pegawai
         namaPegawai: atasan?.nama || 'Atasan Langsung',
         jabatan: atasan?.jabatan || 'Atasan',
         level: 'ATASAN_LANGSUNG',
-        keputusan: 'SETUJU',
-        catatan: item.catatanAtasanLangsung || item.catatan_atasan_langsung || 'Disetujui oleh Atasan Langsung',
+        keputusan: item.status === 'DITANGGUHKAN' && !tglKadilmilti ? 'TANGGUHKAN' : 'SETUJU',
+        catatan: item.catatanAtasanLangsung || item.catatan_atasan_langsung || 'Pertimbangan Atasan Langsung',
         tanggalAction: item.tanggalPengajuan || new Date().toLocaleString('id-ID')
       };
     }
 
-    let keputusanKadilmilti = item.keputusanKadilmilti;
-    const tglKadilmilti = item.tglKeputusanKadilmilti || item.tgl_keputusan_kadilmilti;
-    if (!keputusanKadilmilti && (tglKadilmilti || ['DISETUJUI', 'DISETUJUI_DENGAN_PERUBAHAN'].includes(item.status))) {
-      const kadilmilti = currentPegawaiList.find(p => p.role === 'KADILMILTI') || currentPegawaiList.find(p => p.id === 'P001');
+    let keputusanKadilmilti = item.keputusanKadilmilti || existingItem?.keputusanKadilmilti;
+    if (!keputusanKadilmilti && (tglKadilmilti || kadilmiltiLog || ['DISETUJUI', 'DISETUJUI_DENGAN_PERUBAHAN'].includes(item.status))) {
+      const kadilmilti =
+        (kadilmiltiLog?.pegawai_id ? currentPegawaiList.find(p => p.id === kadilmiltiLog.pegawai_id) : null) ||
+        currentPegawaiList.find(p => p.role === 'KADILMILTI') ||
+        currentPegawaiList.find(p => p.id === 'P001');
+      const kadilmiltiKeputusan =
+        normalizeKeputusan(kadilmiltiLog?.keputusan) ||
+        (item.status === 'DISETUJUI_DENGAN_PERUBAHAN'
+          ? 'SETUJU_PERUBAHAN'
+          : item.status === 'DITANGGUHKAN'
+          ? 'TANGGUHKAN'
+          : item.status === 'DITOLAK'
+          ? 'TOLAK'
+          : 'SETUJU');
       keputusanKadilmilti = {
-        olehPegawaiId: kadilmilti?.id || 'P001',
+        olehPegawaiId: kadilmilti?.id || kadilmiltiLog?.pegawai_id || 'P001',
         namaPegawai: kadilmilti?.nama || 'KADILMILTI',
         jabatan: kadilmilti?.jabatan || 'Kepala Pengadilan Militer Tinggi',
         level: 'KADILMILTI',
-        keputusan: item.status === 'DISETUJUI_DENGAN_PERUBAHAN' ? 'SETUJU_PERUBAHAN' : 'SETUJU',
-        catatan: item.catatanKadilmilti || item.catatan_kadilmilti || 'Keputusan Kadilmilti Disetujui',
-        tanggalAction: tglKadilmilti ? String(tglKadilmilti).slice(0, 19).replace('T', ' ') : new Date().toLocaleString('id-ID')
+        keputusan: kadilmiltiKeputusan,
+        catatan: item.catatanKadilmilti || item.catatan_kadilmilti || kadilmiltiLog?.catatan || 'Keputusan Resmi Kadilmilti',
+        tanggalAction: tglKadilmilti ? String(tglKadilmilti).slice(0, 19).replace('T', ' ') : (kadilmiltiLog?.created_at ? String(kadilmiltiLog.created_at).slice(0, 19).replace('T', ' ') : new Date().toLocaleString('id-ID'))
       };
     }
 
@@ -455,8 +515,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
         if (result.permohonan && result.permohonan.length > 0) {
-          const enriched = enrichPermohonanList(result.permohonan, activePegawaiList);
-          setPermohonanList(enriched);
+          setPermohonanList(prev => enrichPermohonanList(result.permohonan!, activePegawaiList, result.logs || [], prev));
         }
         if (result.plh && result.plh.length > 0) {
           const enrichedPlh = enrichPlhDelegations(result.plh, activePegawaiList);
@@ -520,8 +579,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 }
               }
               if (pullRes.permohonan && pullRes.permohonan.length > 0) {
-                const enriched = enrichPermohonanList(pullRes.permohonan, activePegawaiList);
-                setPermohonanList(enriched);
+                setPermohonanList(prev => enrichPermohonanList(pullRes.permohonan!, activePegawaiList, pullRes.logs || [], prev));
               }
               if (pullRes.plh && pullRes.plh.length > 0) {
                 const enrichedPlh = enrichPlhDelegations(pullRes.plh, activePegawaiList);
@@ -997,6 +1055,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       syncPermohonanStatusToMySQL({
         permohonanId,
         status: nextStatus,
+        keputusan,
         catatan,
         approverId: currentUser.id,
         level: 'HR'
@@ -1061,10 +1120,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     let nextStatus: StatusPengajuan = permohonan.status;
-    if (keputusan === 'SETUJU' || keputusan === 'SETUJU_PERUBAHAN') {
+    if (keputusan === 'SETUJU' || keputusan === 'SETUJU_PERUBAHAN' || keputusan === 'TANGGUHKAN') {
+      // Sesuai PP & Peraturan BKN 24/2017 jo. 7/2021:
+      // Pertimbangan Atasan Langsung (termasuk usulan TANGGUHKAN) tetap diteruskan ke Kadilmilti untuk keputusan & TTD final
       nextStatus = 'MENUNGGU_KADILMILTI';
-    } else if (keputusan === 'TANGGUHKAN') {
-      nextStatus = 'DITANGGUHKAN';
     } else {
       nextStatus = 'DITOLAK';
     }
@@ -1084,31 +1143,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       syncPermohonanStatusToMySQL({
         permohonanId,
         status: nextStatus,
+        keputusan,
         catatan,
         approverId: currentUser.id,
         level: 'ATASAN_LANGSUNG'
       }).catch(() => {});
     }
 
-    addLog('Persetujuan Atasan Langsung', `${isPlhAct ? '[Plh. Atasan Langsung] ' : ''}${currentUser.nama} memproses ${permohonanId}: ${keputusan}`);
+    addLog('Persetujuan Atasan Langsung', `${isPlhAct ? '[Plh. Atasan Langsung] ' : ''}${currentUser.nama} memproses ${permohonanId}: ${keputusan} -> Status: ${nextStatus}`);
 
     // Notify Pemohon
     sendNotification(
       permohonan.pegawaiId,
       `Pertimbangan ${isPlhAct ? 'Plh. Atasan Langsung' : 'Atasan Langsung'}: ${keputusan}`,
-      `${isPlhAct ? 'Plh. Atasan Langsung' : 'Atasan Langsung Anda'} (${currentUser.nama}) telah memberikan pertimbangan pada permohonan (${permohonanId}). Status saat ini: ${nextStatus}.`,
-      keputusan === 'SETUJU' ? 'INFO' : 'DANGER',
+      keputusan === 'TANGGUHKAN'
+        ? `${isPlhAct ? 'Plh. Atasan Langsung' : 'Atasan Langsung Anda'} (${currentUser.nama}) mengusulkan PENANGGUHAN pada permohonan (${permohonanId}) dan meneruskannya ke Kadilmilti untuk keputusan final.`
+        : `${isPlhAct ? 'Plh. Atasan Langsung' : 'Atasan Langsung Anda'} (${currentUser.nama}) telah memberikan pertimbangan pada permohonan (${permohonanId}). Status saat ini: ${nextStatus}.`,
+      keputusan === 'SETUJU' || keputusan === 'SETUJU_PERUBAHAN' ? 'INFO' : keputusan === 'TANGGUHKAN' ? 'WARNING' : 'DANGER',
       permohonanId
     );
 
-    // If approved, notify Kadilmilti (Atasan Paling Tinggi) if Kadilmilti is a different person
+    // Notify Kadilmilti (Atasan Paling Tinggi) if forwarded to Stage 3
     if (nextStatus === 'MENUNGGU_KADILMILTI') {
       const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI');
       if (kadilmilti && kadilmilti.id !== currentUser.id) {
         sendNotification(
           kadilmilti.id,
-          'Permohonan Cuti Membutuhkan Keputusan Kadilmilti',
-          `Permohonan cuti a.n. ${permohonan.namaPegawai} (${permohonanId}) telah disetujui Atasan Langsung dan siap diputuskan.`,
+          keputusan === 'TANGGUHKAN'
+            ? 'Permohonan Cuti (Usulan Penangguhan Atasan) Menunggu Keputusan Kadilmilti'
+            : 'Permohonan Cuti Membutuhkan Keputusan Kadilmilti',
+          keputusan === 'TANGGUHKAN'
+            ? `Permohonan cuti a.n. ${permohonan.namaPegawai} (${permohonanId}) diusulkan DITANGGUHKAN oleh Atasan Langsung dan menunggu pengesahan/keputusan final serta TTD Kadilmilti.`
+            : `Permohonan cuti a.n. ${permohonan.namaPegawai} (${permohonanId}) telah disetujui Atasan Langsung dan siap diputuskan.`,
           'WARNING',
           permohonanId
         );
@@ -1162,6 +1228,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       syncPermohonanStatusToMySQL({
         permohonanId,
         status: nextStatus,
+        keputusan,
         catatan,
         approverId: currentUser.id,
         level: 'KADILMILTI'
@@ -1227,8 +1294,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     sendNotification(
       permohonan.pegawaiId,
       `KEPUTUSAN FINAL ${isPlhAct ? 'PLH. KADILMILTI' : 'KADILMILTI'}: ${(nextStatus || '').replace(/_/g, ' ')}`,
-      `Permohonan Cuti Anda (${permohonanId}) telah mendapatkan Keputusan Resmi dari ${isPlhAct ? 'Plh. Kepala Pengadilan Militer Tinggi' : 'Kepala Pengadilan Militer Tinggi'}. Surat Izin Cuti siap dicetak!`,
-      nextStatus.includes('DISETUJUI') ? 'SUCCESS' : 'DANGER',
+      nextStatus.includes('DISETUJUI')
+        ? `Permohonan Cuti Anda (${permohonanId}) telah mendapatkan Keputusan Resmi dari ${isPlhAct ? 'Plh. Kepala Pengadilan Militer Tinggi' : 'Kepala Pengadilan Militer Tinggi'}. Surat Izin Cuti siap dicetak!`
+        : `Permohonan Cuti Anda (${permohonanId}) telah diputuskan & ditandatangani oleh ${isPlhAct ? 'Plh. Kepala Pengadilan Militer Tinggi' : 'Kepala Pengadilan Militer Tinggi'} dengan status: ${(nextStatus || '').replace(/_/g, ' ')}.`,
+      nextStatus.includes('DISETUJUI') ? 'SUCCESS' : nextStatus === 'DITANGGUHKAN' ? 'WARNING' : 'DANGER',
       permohonanId
     );
   };

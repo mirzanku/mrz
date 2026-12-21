@@ -133,7 +133,10 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab }) => {
             >
               <Database className={`w-3.5 h-3.5 ${isDbSyncing ? 'animate-spin' : ''}`} />
               <span className="hidden md:inline font-mono">
-                {isDbSyncing ? 'Sinkronisasi...' : (dbStatus.isConnected ? 'MySQL Terhubung' : 'Mode Lokal (Dev)')}
+                {(() => {
+                  const isProductionDomain = typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' && !window.location.hostname.includes('192.168.');
+                  return isDbSyncing ? 'Sinkronisasi...' : (dbStatus.isConnected ? 'Server Terhubung' : (isProductionDomain ? 'E-Cuti Dilmilti V' : 'Mode Lokal (Dev)'));
+                })()}
               </span>
               <span className={`w-2 h-2 rounded-full ${dbStatus.isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-sky-400 animate-pulse'}`} />
             </button>

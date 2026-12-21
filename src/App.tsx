@@ -16,6 +16,28 @@ import { RegistrasiAkun } from './components/RegistrasiAkun';
 import { SetupInstansi } from './components/SetupInstansi';
 import { BackupRestore } from './components/BackupRestore';
 import { UbahPassword } from './components/UbahPassword';
+import { ShieldAlert } from 'lucide-react';
+
+const AccessDeniedView: React.FC<{ setActiveTab: (tab: string) => void }> = ({ setActiveTab }) => {
+  const { currentUser } = useApp();
+  return (
+    <div className="bg-white p-8 rounded-2xl border border-rose-200 shadow-sm max-w-lg mx-auto text-center space-y-4 my-12">
+      <div className="w-16 h-16 bg-rose-100 text-rose-600 rounded-full flex items-center justify-center mx-auto">
+        <ShieldAlert className="w-8 h-8" />
+      </div>
+      <h3 className="text-xl font-bold text-slate-900">Akses Ditolak (Unauthorized)</h3>
+      <p className="text-xs text-slate-600 leading-relaxed">
+        Akun Anda dengan role <strong className="text-slate-900 font-mono">[{currentUser.role}]</strong> tidak memiliki hak akses untuk membuka modul ini. Menu ini dibatasi secara ketat hanya untuk Administrator atau Pejabat berwenang.
+      </p>
+      <button
+        onClick={() => setActiveTab('dashboard')}
+        className="bg-[#023e8a] hover:bg-[#012f6c] text-white font-bold px-5 py-2.5 rounded-xl text-xs transition shadow-md cursor-pointer"
+      >
+        Kembali ke Dashboard Utama
+      </button>
+    </div>
+  );
+};
 
 function AppContent() {
   const { isLoggedIn, currentUser } = useApp();
@@ -34,29 +56,39 @@ function AppContent() {
   }
 
   const renderTabContent = () => {
+    const role = currentUser.role;
+    const isAdmin = role === 'ADMIN';
+    const isLeadership = isAdmin || role === 'KADILMILTI' || role === 'KADILMIL' || role === 'KADILMILTOR';
+    const isApprover = isLeadership || role === 'HR' || role === 'HR_DILMIL' || role === 'HR_DILMILTOR' || role === 'ATASAN_LANGSUNG';
+
     switch (activeTab) {
       case 'dashboard':
         return <Dashboard setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'pengajuan':
         return <PengajuanCutiForm setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'persetujuan':
+        if (!isApprover) return <AccessDeniedView setActiveTab={setActiveTab} />;
         return <PersetujuanCuti />;
       case 'bawahan':
+        if (!isApprover) return <AccessDeniedView setActiveTab={setActiveTab} />;
         return <BawahanMonitoring setSelectedPermohonanId={setSelectedPermohonanId} setActiveTab={setActiveTab} />;
       case 'plh_pimpinan':
+        if (!isLeadership) return <AccessDeniedView setActiveTab={setActiveTab} />;
         return <PlhLeadershipManager />;
       case 'pegawai':
-        return <PegawaiCRUD />;
       case 'setup_instansi':
-        return <SetupInstansi />;
       case 'backup_restore':
-        return <BackupRestore />;
       case 'penomoran':
-        return <AdminNumberingSettings />;
       case 'rekap':
-        return <SuratCutiPrint selectedId={selectedPermohonanId} />;
       case 'registrasi_akun':
-        return <RegistrasiAkun />;
+        if (!isAdmin) return <AccessDeniedView setActiveTab={setActiveTab} />;
+        if (activeTab === 'pegawai') return <PegawaiCRUD />;
+        if (activeTab === 'setup_instansi') return <SetupInstansi />;
+        if (activeTab === 'backup_restore') return <BackupRestore />;
+        if (activeTab === 'penomoran') return <AdminNumberingSettings />;
+        if (activeTab === 'rekap') return <SuratCutiPrint selectedId={selectedPermohonanId} />;
+        if (activeTab === 'registrasi_akun') return <RegistrasiAkun />;
+        return <Dashboard setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'ubah_password':
         return <UbahPassword />;
       default:

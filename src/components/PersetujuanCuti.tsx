@@ -1,8 +1,15 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { PermohonanCuti } from '../types';
-import { formatDDMMYYYY, formatIndonesianDate } from '../utils/dateUtils';
-import { CheckSquare, ShieldCheck, Clock, UserCheck, Users, Send, CheckCircle2, Filter } from 'lucide-react';
+import { formatDDMMYYYY } from '../utils/dateUtils';
+import {
+  isAwaitingKadilmilti,
+  isAtasanProposedSuspension,
+  isPendingUserAction,
+  canUserApproveAtCurrentStage,
+  getReadableStatusLabel
+} from '../utils/approvalUtils';
+import { CheckSquare, ShieldCheck, Clock, UserCheck, Users, Send, CheckCircle2, Filter, AlertTriangle, Info } from 'lucide-react';
 
 export const PersetujuanCuti: React.FC = () => {
   const { 
@@ -40,36 +47,16 @@ export const PersetujuanCuti: React.FC = () => {
     .filter(p => p.atasanLangsungId === currentUser.id)
     .map(p => p.id);
 
+  const plhFlags = {
+    isCurrentUserPlhKadilmilti,
+    isCurrentUserPlhWakadilmilti,
+    isCurrentUserPlhAtasanLangsung
+  };
+
   // 1. Pending Action Items specifically waiting for current user's approval level
-  const pendingMyLevelList = permohonanList.filter(p => {
-    const isSubordinate = isSubordinateOfCurrentUser(p.pegawaiId);
-
-    // Designated Plh request awaiting confirmation
-    if (p.plhPegawaiId === currentUser.id && !p.plhPersetujuan) return true;
-
-    // HR Verification Step: HR role (Dilmilti or Dilmil Satker) or Admin
-    if ((currentUser.role === 'HR' || currentUser.role === 'HR_DILMIL' || currentUser.role === 'HR_DILMILTOR' || currentUser.role === 'ADMIN') && p.status === 'MENUNGGU_VERIFIKASI_HR') {
-      return true;
-    }
-
-    // Atasan Langsung Step: check if applicant is direct subordinate or acting Plh Atasan or ADMIN
-    if (p.status === 'MENUNGGU_ATASAN_LANGSUNG') {
-      if (currentUser.role === 'ADMIN') return true;
-      if (isSubordinate || isCurrentUserPlhAtasanLangsung || isCurrentUserPlhWakadilmilti) {
-        return true;
-      }
-      if (currentUser.role === 'ATASAN_LANGSUNG' && isSubordinate) {
-        return true;
-      }
-    }
-
-    // Kadilmilti / Kadilmil Final Approval Step
-    if ((currentUser.role === 'KADILMILTI' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR' || isCurrentUserPlhKadilmilti || currentUser.role === 'ADMIN') && p.status === 'MENUNGGU_KADILMILTI') {
-      return true;
-    }
-
-    return false;
-  });
+  const pendingMyLevelList = permohonanList.filter(p =>
+    isPendingUserAction(p, currentUser, pegawaiList, plhFlags)
+  );
 
   // 2. All requests from direct subordinates
   const directSubordinateRequests = permohonanList.filter(p => 
@@ -89,7 +76,20 @@ export const PersetujuanCuti: React.FC = () => {
   }
 
   // Currently active request
-  const currentActive = selectedRequest || displayList[0] || null;
+  const currentActive = selectedRequest
+    ? permohonanList.find(p => p.id === selectedRequest.id) || selectedRequest
+    : displayList[0] || null;
+
+  // Sync default decision dropdown when switching active request
+  useEffect(() => {
+    if (!currentActive) return;
+    if (isAwaitingKadilmilti(currentActive) && isAtasanProposedSuspension(currentActive)) {
+      setKeputusan('TANGGUHKAN');
+    } else {
+      setKeputusan('SETUJU');
+    }
+    setCatatan('');
+  }, [currentActive?.id]);
 
   // Helper: Get supervisor name of applicant
   const getAtasanNama = (pegawaiId: string) => {
@@ -101,36 +101,25 @@ export const PersetujuanCuti: React.FC = () => {
 
   // Strict Turn Validator: Determines if the logged-in user can approve the selected request AT THIS EXACT STAGE
   const canUserApproveCurrentActive = (request: PermohonanCuti | null): boolean => {
-    if (!request) return false;
+    return canUserApproveAtCurrentStage(request, currentUser, pegawaiList, plhFlags);
+  };
 
-    // Stage 1: Waiting for HR Verification
-    if (request.status === 'MENUNGGU_VERIFIKASI_HR') {
-      return currentUser.role === 'HR' || currentUser.role === 'HR_DILMIL' || currentUser.role === 'HR_DILMILTOR' || currentUser.role === 'ADMIN';
+  const getDefaultCatatan = (stage: 'HR' | 'ATASAN' | 'KADILMILTI', dec: 'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK') => {
+    if (stage === 'HR') {
+      if (dec === 'TANGGUHKAN') return 'Berkas ditangguhkan pada verifikasi kepegawaian.';
+      if (dec === 'TOLAK') return 'Berkas tidak memenuhi persyaratan administrasi cuti.';
+      return 'Telah diverifikasi sesuai ketentuan.';
     }
-
-    // Stage 2: Waiting for Atasan Langsung Recommendation
-    if (request.status === 'MENUNGGU_ATASAN_LANGSUNG') {
-      if (currentUser.role === 'ADMIN') return true;
-      const isSubordinate = isSubordinateOfCurrentUser(request.pegawaiId);
-      if (isSubordinate || isCurrentUserPlhAtasanLangsung || isCurrentUserPlhWakadilmilti) {
-        return true;
-      }
-      if (currentUser.role === 'ATASAN_LANGSUNG' && isSubordinate) {
-        return true;
-      }
-      return false;
+    if (stage === 'ATASAN') {
+      if (dec === 'TANGGUHKAN') return 'Diusulkan penangguhan oleh Atasan Langsung dan diteruskan untuk keputusan Kadilmilti.';
+      if (dec === 'TOLAK') return 'Tidak disetujui oleh Atasan Langsung karena kepentingan dinas.';
+      if (dec === 'SETUJU_PERUBAHAN') return 'Disetujui dengan perubahan jadwal/ketentuan dan diteruskan ke Kadilmilti.';
+      return 'Disetujui untuk diteruskan ke pimpinan.';
     }
-
-    // Stage 3: Waiting for Kadilmilti / Kadilmil Final Decision
-    if (request.status === 'MENUNGGU_KADILMILTI') {
-      if (currentUser.role === 'ADMIN') return true;
-      if (currentUser.role === 'KADILMILTI' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR' || isCurrentUserPlhKadilmilti) {
-        return true;
-      }
-      return false;
-    }
-
-    return false;
+    if (dec === 'TANGGUHKAN') return 'Penangguhan disahkan oleh Kepala Pengadilan Militer Tinggi.';
+    if (dec === 'TOLAK') return 'Permohonan cuti tidak disetujui oleh Kepala Pengadilan Militer Tinggi.';
+    if (dec === 'SETUJU_PERUBAHAN') return 'Disetujui dengan perubahan oleh Kepala Pengadilan Militer Tinggi.';
+    return 'Disetujui. Keputusan resmi diterbitkan.';
   };
 
   const handleProcessAction = (e: React.FormEvent) => {
@@ -143,11 +132,11 @@ export const PersetujuanCuti: React.FC = () => {
     }
 
     if (currentActive.status === 'MENUNGGU_VERIFIKASI_HR') {
-      processHrVerification(currentActive.id, keputusan, catatan || 'Telah diverifikasi sesuai ketentuan.');
+      processHrVerification(currentActive.id, keputusan, catatan || getDefaultCatatan('HR', keputusan));
     } else if (currentActive.status === 'MENUNGGU_ATASAN_LANGSUNG') {
-      processAtasanLangsungApproval(currentActive.id, keputusan, catatan || 'Disetujui untuk diteruskan ke pimpinan.');
-    } else if (currentActive.status === 'MENUNGGU_KADILMILTI') {
-      processKadilmiltiDecision(currentActive.id, keputusan, catatan || 'Disetujui. Keputusan resmi diterbitkan.');
+      processAtasanLangsungApproval(currentActive.id, keputusan, catatan || getDefaultCatatan('ATASAN', keputusan));
+    } else if (isAwaitingKadilmilti(currentActive)) {
+      processKadilmiltiDecision(currentActive.id, keputusan, catatan || getDefaultCatatan('KADILMILTI', keputusan));
     }
 
     alert('Tindakan persetujuan berhasil diproses!');
@@ -303,12 +292,20 @@ export const PersetujuanCuti: React.FC = () => {
 
                     <p className="text-[11px] text-slate-500">{item.pangkatGolongan} • {item.jabatan}</p>
                     
-                    <div className="mt-2 flex items-center justify-between">
-                      <span className="text-[10px] bg-slate-100 text-slate-700 font-semibold px-2 py-0.5 rounded">
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="text-[10px] bg-slate-100 text-slate-700 font-semibold px-2 py-0.5 rounded shrink-0">
                         {(item.jenisCuti || '').replace('CUTI_', '')} ({item.jumlahHari} hr)
                       </span>
-                      <span className="text-[10px] font-bold text-amber-600 bg-amber-100 px-2 py-0.5 rounded">
-                        {(item.status || '').replace(/_/g, ' ')}
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded text-right ${
+                        isAtasanProposedSuspension(item)
+                          ? 'text-orange-800 bg-orange-100 border border-orange-300'
+                          : item.status === 'DISETUJUI' || item.status === 'DISETUJUI_DENGAN_PERUBAHAN'
+                          ? 'text-emerald-800 bg-emerald-100'
+                          : item.status === 'DITOLAK'
+                          ? 'text-rose-800 bg-rose-100'
+                          : 'text-amber-700 bg-amber-100'
+                      }`}>
+                        {getReadableStatusLabel(item)}
                       </span>
                     </div>
                   </div>
@@ -340,8 +337,12 @@ export const PersetujuanCuti: React.FC = () => {
                   )}
                 </div>
                 <div className="text-right">
-                  <span className="text-xs font-bold text-amber-400 bg-amber-500/20 border border-amber-500/40 px-3 py-1 rounded-full inline-block">
-                    {(currentActive.status || '').replace(/_/g, ' ')}
+                  <span className={`text-xs font-bold px-3 py-1 rounded-full inline-block border ${
+                    isAtasanProposedSuspension(currentActive)
+                      ? 'text-orange-200 bg-orange-500/20 border-orange-400/50'
+                      : 'text-amber-400 bg-amber-500/20 border-amber-500/40'
+                  }`}>
+                    {getReadableStatusLabel(currentActive)}
                   </span>
                 </div>
               </div>
@@ -439,14 +440,33 @@ export const PersetujuanCuti: React.FC = () => {
                     </div>
 
                     {/* Atasan Langsung */}
-                    <div className={`p-3 rounded-xl border ${currentActive.persetujuanAtasanLangsung ? 'bg-sky-50/50 border-sky-200' : 'bg-slate-50 border-slate-200'}`}>
+                    <div className={`p-3 rounded-xl border ${
+                      currentActive.persetujuanAtasanLangsung?.keputusan === 'TANGGUHKAN'
+                        ? 'bg-orange-50/70 border-orange-300'
+                        : currentActive.persetujuanAtasanLangsung?.keputusan === 'TOLAK'
+                        ? 'bg-rose-50/70 border-rose-200'
+                        : currentActive.persetujuanAtasanLangsung
+                        ? 'bg-sky-50/50 border-sky-200'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}>
                       <div className="flex items-center justify-between font-bold">
                         <span className="text-slate-900">2. Pertimbangan Atasan Langsung</span>
                         <span className="text-[10px] text-slate-500">{currentActive.persetujuanAtasanLangsung?.tanggalAction || 'Belum'}</span>
                       </div>
                       {currentActive.persetujuanAtasanLangsung ? (
                         <p className="text-slate-700 mt-1">
-                          Atasan: {currentActive.persetujuanAtasanLangsung.namaPegawai} — Status: <strong className="text-sky-700">{currentActive.persetujuanAtasanLangsung.keputusan}</strong>. Catatan: "{currentActive.persetujuanAtasanLangsung.catatan}"
+                          Atasan: {currentActive.persetujuanAtasanLangsung.namaPegawai} — Status:{' '}
+                          <strong className={
+                            currentActive.persetujuanAtasanLangsung.keputusan === 'TANGGUHKAN'
+                              ? 'text-orange-700'
+                              : currentActive.persetujuanAtasanLangsung.keputusan === 'TOLAK'
+                              ? 'text-rose-700'
+                              : 'text-sky-700'
+                          }>
+                            {currentActive.persetujuanAtasanLangsung.keputusan === 'TANGGUHKAN'
+                              ? 'USULAN TANGGUHKAN (Menunggu Pengesahan Kadilmilti)'
+                              : currentActive.persetujuanAtasanLangsung.keputusan}
+                          </strong>. Catatan: "{currentActive.persetujuanAtasanLangsung.catatan}"
                         </p>
                       ) : (
                         <p className="text-slate-400 italic mt-0.5">Menunggu pertimbangan atasan langsung...</p>
@@ -454,17 +474,42 @@ export const PersetujuanCuti: React.FC = () => {
                     </div>
 
                     {/* Kadilmilti Decision */}
-                    <div className={`p-3 rounded-xl border ${currentActive.keputusanKadilmilti ? 'bg-amber-50/50 border-amber-200' : 'bg-slate-50 border-slate-200'}`}>
+                    <div className={`p-3 rounded-xl border ${
+                      currentActive.keputusanKadilmilti
+                        ? currentActive.keputusanKadilmilti.keputusan === 'TANGGUHKAN'
+                          ? 'bg-orange-50/70 border-orange-300'
+                          : currentActive.keputusanKadilmilti.keputusan === 'TOLAK'
+                          ? 'bg-rose-50/70 border-rose-300'
+                          : 'bg-emerald-50/60 border-emerald-200'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}>
                       <div className="flex items-center justify-between font-bold">
                         <span className="text-slate-900">3. Keputusan Kepala Pengadilan Militer Tinggi (Kadilmilti)</span>
-                        <span className="text-[10px] text-slate-500">{currentActive.keputusanKadilmilti?.tanggalAction || 'Belum'}</span>
+                        <span className="text-[10px] text-slate-500">
+                          {currentActive.keputusanKadilmilti
+                            ? `✓ Selesai Diputuskan & Ditandatangani (${currentActive.keputusanKadilmilti.tanggalAction})`
+                            : 'Belum Diputuskan'}
+                        </span>
                       </div>
                       {currentActive.keputusanKadilmilti ? (
                         <p className="text-slate-700 mt-1">
-                          Kadilmilti: {currentActive.keputusanKadilmilti.namaPegawai} — Status: <strong className="text-amber-800">{currentActive.keputusanKadilmilti.keputusan}</strong>. Catatan: "{currentActive.keputusanKadilmilti.catatan}"
+                          Kadilmilti: {currentActive.keputusanKadilmilti.namaPegawai} — Keputusan Final:{' '}
+                          <strong className={
+                            currentActive.keputusanKadilmilti.keputusan === 'TANGGUHKAN'
+                              ? 'text-orange-800'
+                              : currentActive.keputusanKadilmilti.keputusan === 'TOLAK'
+                              ? 'text-rose-800'
+                              : 'text-emerald-800'
+                          }>
+                            {currentActive.keputusanKadilmilti.keputusan}
+                          </strong>. Catatan: "{currentActive.keputusanKadilmilti.catatan}"
                         </p>
                       ) : (
-                        <p className="text-slate-400 italic mt-0.5">Menunggu keputusan final Kadilmilti...</p>
+                        <p className="text-amber-700 italic mt-0.5 font-medium">
+                          {isAtasanProposedSuspension(currentActive)
+                            ? 'Menunggu pengesahan / keputusan final dan tanda tangan Kadilmilti atas usulan penangguhan Atasan Langsung...'
+                            : 'Menunggu keputusan final Kadilmilti...'}
+                        </p>
                       )}
                     </div>
                   </div>
@@ -517,15 +562,43 @@ export const PersetujuanCuti: React.FC = () => {
                 {/* Form Action Decision OR Stage Status Notice */}
                 {canUserApproveCurrentActive(currentActive) ? (
                   <form onSubmit={handleProcessAction} className="p-4 bg-[#023e8a] text-white rounded-xl space-y-4 shadow-md border border-[#012f6c]">
-                    <div className="flex items-center justify-between border-b border-[#012f6c] pb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#012f6c] pb-2">
                       <h4 className="font-bold text-xs uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
                         <Send className="w-4 h-4" />
-                        Form Keputusan Persetujuan Anda
+                        {isAwaitingKadilmilti(currentActive)
+                          ? 'Form Keputusan & Tanda Tangan Kadilmilti (Tahap 3)'
+                          : 'Form Keputusan Persetujuan Anda'}
                       </h4>
                       <span className="text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded">
-                        Tahap: {(currentActive.status || '').replace(/_/g, ' ')}
+                        Tahap: {isAwaitingKadilmilti(currentActive) ? 'KEPUTUSAN KADILMILTI' : (currentActive.status || '').replace(/_/g, ' ')}
                       </span>
                     </div>
+
+                    {/* Notice when Atasan Langsung proposed TANGGUHKAN */}
+                    {isAwaitingKadilmilti(currentActive) && isAtasanProposedSuspension(currentActive) && (
+                      <div className="p-3 bg-orange-950/70 border border-orange-400/50 rounded-xl text-xs text-orange-100 flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-orange-300 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5">
+                          <p className="font-bold text-orange-200">
+                            Usulan Penangguhan dari Atasan Langsung ({currentActive.persetujuanAtasanLangsung?.namaPegawai})
+                          </p>
+                          <p className="text-[11px] text-orange-100/90 leading-relaxed">
+                            Atasan Langsung mengusulkan status <strong>DITANGGUHKAN</strong> dengan catatan: "{currentActive.persetujuanAtasanLangsung?.catatan}". 
+                            Kadilmilti berwenang mengesahkan penangguhan atau menetapkan keputusan final lain beserta tanda tangan resmi.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Non-blocking informational notice if Plh has not confirmed yet */}
+                    {currentActive.plhNama && (!currentActive.plhPersetujuan || currentActive.plhPersetujuan.disetujui === undefined) && (
+                      <div className="p-2.5 bg-indigo-950/60 border border-indigo-400/40 rounded-xl text-[11px] text-indigo-100 flex items-start gap-2">
+                        <Info className="w-4 h-4 text-indigo-300 shrink-0 mt-0.5" />
+                        <span>
+                          <strong>Info Plh ({currentActive.plhNama}):</strong> Status saat ini <em>"Menunggu Konfirmasi Plh"</em>. Status ini bersifat informasional dan <strong>tidak memblokir</strong> kewenangan keputusan serta tanda tangan pada tahap ini.
+                        </span>
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
@@ -554,13 +627,22 @@ export const PersetujuanCuti: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="flex justify-end pt-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2">
+                      <span className="text-[11px] text-slate-200">
+                        {isAwaitingKadilmilti(currentActive)
+                          ? currentUser.ttdDigitalUrl
+                            ? '✓ Tanda tangan digital & cap dinas siap dibubuhkan pada Formulir BKN setelah keputusan diproses.'
+                            : 'ℹ️ Keputusan final akan dicatat di Riwayat Persetujuan Berjenjang.'
+                          : ''}
+                      </span>
                       <button
                         type="submit"
-                        className="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs transition shadow-lg flex items-center gap-2 font-bold"
+                        className="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-2 shrink-0 cursor-pointer"
                       >
                         <CheckCircle2 className="w-4 h-4" />
-                        Proses Keputusan Sekarang
+                        {isAwaitingKadilmilti(currentActive)
+                          ? 'Sahkan Keputusan & Tanda Tangan'
+                          : 'Proses Keputusan Sekarang'}
                       </button>
                     </div>
                   </form>
@@ -581,19 +663,22 @@ export const PersetujuanCuti: React.FC = () => {
                     {currentActive.status === 'MENUNGGU_ATASAN_LANGSUNG' && (
                       <p className="text-xs text-slate-100 leading-relaxed">
                         ⏳ <strong>Menunggu Pertimbangan Atasan Langsung (Tahap 2)</strong>: Permohonan telah diverifikasi oleh HR Satker dan sedang menunggu pertimbangan/rekomendasi dinas dari <strong>Atasan Langsung Pemohon ({getAtasanNama(currentActive.pegawaiId)})</strong>. 
-                        Kepala Pengadilan baru dapat memberikan keputusan final setelah Atasan Langsung menyetujui.
+                        Kepala Pengadilan baru dapat memberikan keputusan final setelah Atasan Langsung memberikan pertimbangan.
                       </p>
                     )}
 
-                    {currentActive.status === 'MENUNGGU_KADILMILTI' && (
+                    {isAwaitingKadilmilti(currentActive) && (
                       <p className="text-xs text-slate-100 leading-relaxed">
-                        ⏳ <strong>Menunggu Keputusan Kepala Pengadilan Militer Tinggi V Makassar</strong>: Permohonan telah diverifikasi oleh HR Satker / Atasan Langsung dan saat ini sedang menunggu penetapan keputusan final dari <strong>Kepala Pengadilan Militer Tinggi V Makassar (Kadilmilti / PPK)</strong>.
+                        ⏳ <strong>Menunggu Keputusan Kepala Pengadilan Militer Tinggi V Makassar (Tahap 3)</strong>:{' '}
+                        {isAtasanProposedSuspension(currentActive)
+                          ? 'Atasan Langsung telah memberikan usulan PENANGGUHAN pada berkas ini. Saat ini berkas menunggu pengesahan / keputusan final serta tanda tangan dari Kepala Pengadilan Militer Tinggi V Makassar (Kadilmilti / Plh. Kadilmilti).'
+                          : 'Permohonan telah diproses oleh HR Satker & Atasan Langsung dan saat ini sedang menunggu penetapan keputusan final dari Kepala Pengadilan Militer Tinggi V Makassar (Kadilmilti / PPK).'}
                       </p>
                     )}
 
                     {(currentActive.status === 'DISETUJUI' || currentActive.status === 'DISETUJUI_DENGAN_PERUBAHAN') && (
                       <p className="text-xs text-emerald-300 leading-relaxed font-bold">
-                        ✅ <strong>Permohonan Telah Disetujui</strong>: Keputusan resmi telah diterbitkan dan kuota cuti telah dipotong.
+                        ✅ <strong>Permohonan Telah Disetujui</strong>: Keputusan resmi telah diterbitkan & ditandatangani Kadilmilti dan kuota cuti telah dipotong.
                       </p>
                     )}
 
@@ -603,9 +688,12 @@ export const PersetujuanCuti: React.FC = () => {
                       </p>
                     )}
 
-                    {currentActive.status === 'DITANGGUHKAN' && (
+                    {currentActive.status === 'DITANGGUHKAN' && !isAwaitingKadilmilti(currentActive) && (
                       <p className="text-xs text-amber-300 leading-relaxed font-bold">
-                        ⚠️ <strong>Permohonan Ditangguhkan</strong>: Permohonan cuti ini ditangguhkan oleh pejabat berwenang.
+                        ⚠️ <strong>Permohonan Resmi Ditangguhkan</strong>:{' '}
+                        {currentActive.keputusanKadilmilti
+                          ? `Telah diputuskan & ditandatangani oleh ${currentActive.keputusanKadilmilti.namaPegawai} pada ${currentActive.keputusanKadilmilti.tanggalAction}.`
+                          : 'Permohonan cuti ini ditangguhkan oleh pejabat berwenang.'}
                       </p>
                     )}
                   </div>

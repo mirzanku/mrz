@@ -629,6 +629,7 @@ export async function syncSinglePermohonanToMySQL(permohonan: PermohonanCuti): P
 export async function syncPermohonanStatusToMySQL(payload: {
   permohonanId: string;
   status: string;
+  keputusan?: string;
   catatan?: string;
   approverId?: string;
   level?: string;
@@ -647,6 +648,7 @@ export async function syncPermohonanStatusToMySQL(payload: {
         action: 'update_status',
         permohonan_id: payload.permohonanId,
         status: payload.status,
+        keputusan: payload.keputusan || payload.status,
         catatan: payload.catatan,
         approver_id: payload.approverId,
         level: payload.level

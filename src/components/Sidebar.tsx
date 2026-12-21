@@ -16,6 +16,7 @@ import {
   Database,
   KeyRound
 } from 'lucide-react';
+import { isPendingUserAction } from '../utils/approvalUtils';
 
 interface SidebarProps {
   activeTab: string;
@@ -23,18 +24,24 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => {
-  const { currentUser, permohonanList, pegawaiList, logout } = useApp();
+  const {
+    currentUser,
+    permohonanList,
+    pegawaiList,
+    logout,
+    isCurrentUserPlhKadilmilti,
+    isCurrentUserPlhWakadilmilti,
+    isCurrentUserPlhAtasanLangsung
+  } = useApp();
 
-  // Pending leave requests count
-  let pendingCount = 0;
-  if (currentUser.role === 'HR' || currentUser.role === 'HR_DILMIL' || currentUser.role === 'HR_DILMILTOR') {
-    pendingCount = permohonanList.filter(p => p.status === 'MENUNGGU_VERIFIKASI_HR').length;
-  } else if (currentUser.role === 'ATASAN_LANGSUNG') {
-    const mySubordinateIds = pegawaiList.filter(p => p.atasanLangsungId === currentUser.id).map(p => p.id);
-    pendingCount = permohonanList.filter(p => p.status === 'MENUNGGU_ATASAN_LANGSUNG' && mySubordinateIds.includes(p.pegawaiId)).length;
-  } else if (currentUser.role === 'KADILMILTI' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR') {
-    pendingCount = permohonanList.filter(p => p.status === 'MENUNGGU_KADILMILTI').length;
-  }
+  // Pending leave requests count (synchronized across Sidebar, Dashboard, and PersetujuanCuti)
+  const pendingCount = permohonanList.filter(p =>
+    isPendingUserAction(p, currentUser, pegawaiList, {
+      isCurrentUserPlhKadilmilti,
+      isCurrentUserPlhWakadilmilti,
+      isCurrentUserPlhAtasanLangsung
+    })
+  ).length;
 
   const cutiMenuItems = [
     {
@@ -66,13 +73,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
       id: 'plh_pimpinan',
       label: 'Delegasi Plh Pimpinan',
       icon: UserCheck,
-      roles: ['KADILMILTI', 'HR', 'HR_DILMIL', 'HR_DILMILTOR']
+      roles: ['ADMIN', 'KADILMILTI', 'KADILMIL', 'KADILMILTOR']
     },
     {
       id: 'pegawai',
       label: 'Data Personel (CRUD)',
       icon: UserCog,
-      roles: ['ADMIN', 'HR', 'HR_DILMIL', 'HR_DILMILTOR']
+      roles: ['ADMIN']
     },
     {
       id: 'setup_instansi',

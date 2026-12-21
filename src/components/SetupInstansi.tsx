@@ -84,59 +84,81 @@ export const SetupInstansi: React.FC = () => {
     setIsSaved(false);
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const resizeImage = (file: File, maxWidth = 300, maxHeight = 300): Promise<string> => {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          let width = img.width;
+          let height = img.height;
+          if (width > height) {
+            if (width > maxWidth) {
+              height *= maxWidth / width;
+              width = maxWidth;
+            }
+          } else {
+            if (height > maxHeight) {
+              width *= maxHeight / height;
+              height = maxHeight;
+            }
+          }
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx?.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/png', 0.85));
+        };
+        img.src = e.target?.result as string;
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       setUploadingLogo(true);
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        const base64Str = reader.result as string;
-        try {
-          const res = await uploadFileToServer('logo', file.name, base64Str);
-          if (res.success && res.fileUrl) {
-            setFormData(prev => ({ ...prev, logoUrl: res.fileUrl }));
-            setDbSyncMessage({ success: true, text: 'Logo instansi berhasil diunggah ke folder server!' });
-          } else {
-            // Offline/error fallback to Base64
-            setFormData(prev => ({ ...prev, logoUrl: base64Str }));
-            setDbSyncMessage({ success: true, text: 'Gagal unggah fisik ke server. Menggunakan penyimpanan lokal offline (Base64).' });
-          }
-        } catch {
-          setFormData(prev => ({ ...prev, logoUrl: base64Str }));
-        } finally {
-          setIsSaved(false);
-          setUploadingLogo(false);
+      try {
+        const optimizedBase64 = await resizeImage(file, 250, 250);
+        const res = await uploadFileToServer('logo', file.name, optimizedBase64);
+        if (res.success && res.fileUrl) {
+          setFormData(prev => ({ ...prev, logoUrl: res.fileUrl }));
+          setDbSyncMessage({ success: true, text: 'Logo instansi berhasil diunggah ke server & dioptimalkan!' });
+        } else {
+          setFormData(prev => ({ ...prev, logoUrl: optimizedBase64 }));
+          setDbSyncMessage({ success: true, text: 'Logo disimpan dalam mode lokal teroptimasi (offline-ready).' });
         }
-      };
-      reader.readAsDataURL(file);
+      } catch {
+        setDbSyncMessage({ success: false, text: 'Gagal memproses file gambar logo.' });
+      } finally {
+        setIsSaved(false);
+        setUploadingLogo(false);
+      }
     }
   };
 
-  const handleStempelUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleStempelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       setUploadingStempel(true);
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        const base64Str = reader.result as string;
-        try {
-          const res = await uploadFileToServer('stempel', file.name, base64Str);
-          if (res.success && res.fileUrl) {
-            setFormData(prev => ({ ...prev, stempelUrl: res.fileUrl }));
-            setDbSyncMessage({ success: true, text: 'Stempel instansi berhasil diunggah ke folder server!' });
-          } else {
-            // Offline/error fallback to Base64
-            setFormData(prev => ({ ...prev, stempelUrl: base64Str }));
-            setDbSyncMessage({ success: true, text: 'Gagal unggah fisik ke server. Menggunakan penyimpanan lokal offline (Base64).' });
-          }
-        } catch {
-          setFormData(prev => ({ ...prev, stempelUrl: base64Str }));
-        } finally {
-          setIsSaved(false);
-          setUploadingStempel(false);
+      try {
+        const optimizedBase64 = await resizeImage(file, 250, 250);
+        const res = await uploadFileToServer('stempel', file.name, optimizedBase64);
+        if (res.success && res.fileUrl) {
+          setFormData(prev => ({ ...prev, stempelUrl: res.fileUrl }));
+          setDbSyncMessage({ success: true, text: 'Stempel dinas berhasil diunggah ke server & dioptimalkan!' });
+        } else {
+          setFormData(prev => ({ ...prev, stempelUrl: optimizedBase64 }));
+          setDbSyncMessage({ success: true, text: 'Stempel disimpan dalam mode lokal teroptimasi (offline-ready).' });
         }
-      };
-      reader.readAsDataURL(file);
+      } catch {
+        setDbSyncMessage({ success: false, text: 'Gagal memproses file gambar stempel.' });
+      } finally {
+        setIsSaved(false);
+        setUploadingStempel(false);
+      }
     }
   };
 

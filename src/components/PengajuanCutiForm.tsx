@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { JenisCuti, PermohonanCuti } from '../types';
 import { generateNomorSurat } from '../utils/numbering';
 import { formatDDMMYYYY, formatIndonesianDate } from '../utils/dateUtils';
+import { isPendingStatus, isAwaitingKadilmilti, isAtasanProposedSuspension } from '../utils/approvalUtils';
 import { 
   FilePlus, 
   Calendar, 
@@ -85,7 +86,7 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
   const pendingAnnualLeaveDays = permohonanList
     .filter(p => p.pegawaiId === currentUser.id && 
                  p.jenisCuti === 'CUTI_TAHUNAN' && 
-                 p.status.startsWith('MENUNGGU'))
+                 isPendingStatus(p))
     .reduce((sum, p) => sum + (p.jumlahHari || 0), 0);
 
   // Regulation BKN No. 7/2021 Angka III.A.8: Sisa cuti N-1 maksimal 6 hari kerja
@@ -152,20 +153,41 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
     setCancelReasonInput('');
   };
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
+  const getStatusBadge = (item: PermohonanCuti) => {
+    if (isAwaitingKadilmilti(item)) {
+      if (isAtasanProposedSuspension(item)) {
+        return (
+          <div className="inline-flex flex-col items-start gap-0.5">
+            <span className="px-2.5 py-1 bg-orange-100 text-orange-900 text-xs font-bold rounded-full border border-orange-300">
+              Tahap 3: Menunggu Kadilmilti
+            </span>
+            <span className="text-[10px] text-orange-700 font-semibold">⚠️ Usulan Ditangguhkan Atasan</span>
+          </div>
+        );
+      }
+      return <span className="px-2.5 py-1 bg-indigo-100 text-indigo-800 text-xs font-bold rounded-full border border-indigo-300">Tahap 3: Keputusan Kadilmilti</span>;
+    }
+
+    switch (item.status) {
       case 'DISETUJUI':
         return <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full border border-emerald-300">Disetujui Kadilmilti</span>;
       case 'DISETUJUI_DENGAN_PERUBAHAN':
         return <span className="px-2.5 py-1 bg-teal-100 text-teal-800 text-xs font-bold rounded-full border border-teal-300">Disetujui Dg Perubahan</span>;
       case 'MENUNGGU_VERIFIKASI_HR':
-        return <span className="px-2.5 py-1 bg-amber-100 text-amber-800 text-xs font-bold rounded-full border border-amber-300">Verifikasi HR</span>;
+        return <span className="px-2.5 py-1 bg-amber-100 text-amber-800 text-xs font-bold rounded-full border border-amber-300">Tahap 1: Verifikasi HR</span>;
       case 'MENUNGGU_ATASAN_LANGSUNG':
-        return <span className="px-2.5 py-1 bg-sky-100 text-sky-800 text-xs font-bold rounded-full border border-sky-300">Persetujuan Atasan</span>;
-      case 'MENUNGGU_KADILMILTI':
-        return <span className="px-2.5 py-1 bg-indigo-100 text-indigo-800 text-xs font-bold rounded-full border border-indigo-300">Keputusan Kadilmilti</span>;
+        return <span className="px-2.5 py-1 bg-sky-100 text-sky-800 text-xs font-bold rounded-full border border-sky-300">Tahap 2: Pertimbangan Atasan</span>;
       case 'DITANGGUHKAN':
-        return <span className="px-2.5 py-1 bg-orange-100 text-orange-800 text-xs font-bold rounded-full border border-orange-300">Ditangguhkan</span>;
+        return (
+          <div className="inline-flex flex-col items-start gap-0.5">
+            <span className="px-2.5 py-1 bg-orange-100 text-orange-900 text-xs font-bold rounded-full border border-orange-300">
+              {item.keputusanKadilmilti ? 'Ditangguhkan Kadilmilti' : 'Ditangguhkan'}
+            </span>
+            {item.keputusanKadilmilti && (
+              <span className="text-[10px] text-orange-700 font-semibold">✓ Selesai Diputuskan & TTD</span>
+            )}
+          </div>
+        );
       case 'DIBATALKAN':
         return (
           <div className="inline-flex flex-col items-start">
@@ -747,7 +769,7 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
                           )}
                         </td>
                         <td className="p-3.5">
-                          {getStatusBadge(item.status)}
+                          {getStatusBadge(item)}
                           {item.alasanBatal && (
                             <span className="block text-[10px] text-slate-500 mt-1 italic">
                               Catatan Batal: {item.alasanBatal}

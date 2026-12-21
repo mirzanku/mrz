@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { PermohonanCuti } from '../types';
 import { downloadXamppZip } from '../utils/downloadXamppZip';
 import { formatDDMMYYYY } from '../utils/dateUtils';
+import {
+  isAwaitingKadilmilti,
+  isAtasanProposedSuspension,
+  isPendingStatus,
+  isPendingUserAction
+} from '../utils/approvalUtils';
 import { 
   CalendarCheck2, 
   Hourglass, 
@@ -36,7 +43,18 @@ interface DashboardProps {
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedPermohonanId }) => {
-  const { currentUser, permohonanList, pegawaiList, plhDelegations, cancelPermohonan, dbStatus, isDbSyncing } = useApp();
+  const { 
+    currentUser, 
+    permohonanList, 
+    pegawaiList, 
+    plhDelegations, 
+    cancelPermohonan, 
+    dbStatus, 
+    isDbSyncing,
+    isCurrentUserPlhKadilmilti,
+    isCurrentUserPlhWakadilmilti,
+    isCurrentUserPlhAtasanLangsung
+  } = useApp();
 
   const [cancelModalItem, setCancelModalItem] = useState<any>(null);
   const [cancelReasonInput, setCancelReasonInput] = useState('');
@@ -48,18 +66,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
   const isHighLevelRole = currentUser.role === 'ADMIN' || currentUser.role === 'HR' || currentUser.role === 'KADILMILTI';
   const isHR = currentUser.role === 'HR' || currentUser.role === 'ADMIN';
 
-  // Direct subordinates of current user
+  // Direct subordinates of current user (strictly via atasanLangsungId)
   const directSubordinateIds = pegawaiList
     .filter(p => p.atasanLangsungId === currentUser.id)
     .map(p => p.id);
 
-  // Check if current user is an Atasan (has subordinates or role is ATASAN_LANGSUNG / KADILMILTI)
+  // Check if current user is an Atasan or has direct subordinates
   const mySubordinates = pegawaiList.filter(p => p.atasanLangsungId === currentUser.id);
-  const isAtasan = currentUser.role === 'ATASAN_LANGSUNG' || isHighLevelRole || mySubordinates.length > 0;
+  const isAtasan = currentUser.role === 'ATASAN_LANGSUNG' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR' || currentUser.role === 'KADILMILTI' || mySubordinates.length > 0;
 
   // Filter state for "Daftar Permohonan Cuti Terbaru"
   const [recentFilter, setRecentFilter] = useState<'SUBORDINATES' | 'ALL' | 'MY_OWN'>(
-    isHighLevelRole ? 'ALL' : isAtasan ? 'SUBORDINATES' : 'MY_OWN'
+    isHighLevelRole && !isHR ? 'ALL' : isAtasan || isHR ? 'SUBORDINATES' : 'MY_OWN'
   );
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -68,7 +86,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
 
   // Pending annual leave days in approval pipeline for currentUser
   const pendingMyAnnualLeaves = permohonanList
-    .filter(p => p.pegawaiId === currentUser.id && p.jenisCuti === 'CUTI_TAHUNAN' && p.status.startsWith('MENUNGGU'))
+    .filter(p => p.pegawaiId === currentUser.id && p.jenisCuti === 'CUTI_TAHUNAN' && isPendingStatus(p))
     .reduce((sum, p) => sum + (p.jumlahHari || 0), 0);
 
   // Peraturan BKN No. 7/2021 Angka III.A.8: N-1 maksimal 6 hari kerja
@@ -90,11 +108,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
     // Status filter match
     if (statusFilter !== 'ALL') {
       if (statusFilter === 'MENUNGGU') {
-        if (!p.status.startsWith('MENUNGGU')) return false;
+        if (!isPendingStatus(p)) return false;
+      } else if (statusFilter === 'MENUNGGU_KADILMILTI') {
+        if (!isAwaitingKadilmilti(p)) return false;
       } else if (statusFilter === 'DISETUJUI') {
         if (p.status !== 'DISETUJUI' && p.status !== 'DISETUJUI_DENGAN_PERUBAHAN') return false;
+      } else if (statusFilter === 'DITANGGUHKAN') {
+        if (p.status !== 'DITANGGUHKAN' || isAwaitingKadilmilti(p)) return false;
       } else if (statusFilter === 'DITOLAK') {
-        if (p.status !== 'DITOLAK' && p.status !== 'DITANGGUHKAN') return false;
+        if (isAwaitingKadilmilti(p) || (p.status !== 'DITOLAK' && p.status !== 'DITANGGUHKAN')) return false;
       } else {
         if (p.status !== statusFilter) return false;
       }
@@ -109,8 +131,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
       return p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id;
     }
 
-    if (isHighLevelRole && recentFilter === 'ALL') {
-      return true; // Full view for Admin, HR, Kadilmilti
+    if (isHighLevelRole && recentFilter === 'ALL' && !isHR) {
+      return true; // Full view for Admin, Kadilmilti (non-HR)
+    }
+
+    if (isHR && recentFilter === 'SUBORDINATES') {
+      return p.status === 'MENUNGGU_VERIFIKASI_HR' || directSubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id;
     }
 
     // Direct subordinate view: only direct subordinates, self, or assigned Plh
@@ -124,65 +150,62 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
   // Metrics calculation according to user role scope
   const baseMetricsList = (!isAtasan && !isHR) 
     ? myLeaves 
-    : (recentFilter === 'ALL' && isHighLevelRole) 
+    : (recentFilter === 'ALL' && isHighLevelRole && !isHR) 
       ? permohonanList 
-      : permohonanList.filter(p => directSubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id);
+      : permohonanList.filter(p => directSubordinateIds.includes(p.pegawaiId) || p.pegawaiId === currentUser.id || p.plhPegawaiId === currentUser.id || (isHR && p.status === 'MENUNGGU_VERIFIKASI_HR'));
 
   // Subordinate leave requests waiting for currentUser's action/approval
-  const pendingSubordinateApprovals = permohonanList.filter(p => {
-    // Exclude own request
-    if (p.pegawaiId === currentUser.id) return false;
-
-    // HR verification
-    if (currentUser.role === 'HR' || currentUser.role === 'ADMIN' || currentUser.role === 'HR_DILMIL' || currentUser.role === 'HR_DILMILTOR') {
-      if (p.status === 'MENUNGGU_VERIFIKASI_HR') return true;
-    }
-
-    // Atasan Langsung approval
-    if (currentUser.role === 'ATASAN_LANGSUNG' || currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR') {
-      if (p.status === 'MENUNGGU_ATASAN_LANGSUNG') {
-        const applicant = pegawaiList.find(pg => pg.id === p.pegawaiId);
-        if (applicant?.atasanLangsungId === currentUser.id || directSubordinateIds.includes(p.pegawaiId) || p.unitBagian === currentUser.unitBagian) {
-          return true;
-        }
-      }
-    }
-
-    // Kadilmilti decision
-    if (currentUser.role === 'KADILMILTI') {
-      if (p.status === 'MENUNGGU_KADILMILTI') return true;
-    }
-
-    // Plh assignment check
-    if (p.plhPegawaiId === currentUser.id && (!p.plhPersetujuan || p.plhPersetujuan.disetujui === undefined)) {
-      return true;
-    }
-
-    return false;
-  });
+  const pendingSubordinateApprovals = permohonanList.filter(p =>
+    isPendingUserAction(p, currentUser, pegawaiList, {
+      isCurrentUserPlhKadilmilti,
+      isCurrentUserPlhWakadilmilti,
+      isCurrentUserPlhAtasanLangsung
+    })
+  );
 
   // Active leave progress for currentUser's own requests
   const activeMyLeaves = myLeaves.filter(p => p.pegawaiId === currentUser.id);
 
   const totalPermohonanCount = baseMetricsList.length;
   const totalApproved = baseMetricsList.filter(p => p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN').length;
-  const totalPending = baseMetricsList.filter(p => p.status.startsWith('MENUNGGU')).length;
-  const totalRejected = baseMetricsList.filter(p => p.status === 'DITOLAK' || p.status === 'DITANGGUHKAN').length;
+  const totalPending = baseMetricsList.filter(p => isPendingStatus(p)).length;
+  const totalRejected = baseMetricsList.filter(p => !isAwaitingKadilmilti(p) && (p.status === 'DITOLAK' || p.status === 'DITANGGUHKAN')).length;
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
+  const getStatusBadge = (item: PermohonanCuti) => {
+    if (isAwaitingKadilmilti(item)) {
+      if (isAtasanProposedSuspension(item)) {
+        return (
+          <div className="inline-flex flex-col items-start gap-0.5">
+            <span className="px-2.5 py-1 bg-orange-100 text-orange-900 text-xs font-bold rounded-full border border-orange-300">
+              Tahap 3: Menunggu Kadilmilti
+            </span>
+            <span className="text-[10px] text-orange-700 font-semibold">⚠️ Usulan Ditangguhkan Atasan</span>
+          </div>
+        );
+      }
+      return <span className="px-2.5 py-1 bg-indigo-100 text-indigo-800 text-xs font-bold rounded-full border border-indigo-300">Tahap 3: Keputusan Kadilmilti</span>;
+    }
+
+    switch (item.status) {
       case 'DISETUJUI':
         return <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full border border-emerald-300">Disetujui Kadilmilti</span>;
       case 'DISETUJUI_DENGAN_PERUBAHAN':
         return <span className="px-2.5 py-1 bg-teal-100 text-teal-800 text-xs font-bold rounded-full border border-teal-300">Disetujui Dg Perubahan</span>;
       case 'MENUNGGU_VERIFIKASI_HR':
-        return <span className="px-2.5 py-1 bg-amber-100 text-amber-800 text-xs font-bold rounded-full border border-amber-300">Verifikasi HR</span>;
+        return <span className="px-2.5 py-1 bg-amber-100 text-amber-800 text-xs font-bold rounded-full border border-amber-300">Tahap 1: Verifikasi HR</span>;
       case 'MENUNGGU_ATASAN_LANGSUNG':
-        return <span className="px-2.5 py-1 bg-sky-100 text-sky-800 text-xs font-bold rounded-full border border-sky-300">Persetujuan Atasan</span>;
-      case 'MENUNGGU_KADILMILTI':
-        return <span className="px-2.5 py-1 bg-indigo-100 text-indigo-800 text-xs font-bold rounded-full border border-indigo-300">Keputusan Kadilmilti</span>;
+        return <span className="px-2.5 py-1 bg-sky-100 text-sky-800 text-xs font-bold rounded-full border border-sky-300">Tahap 2: Pertimbangan Atasan</span>;
       case 'DITANGGUHKAN':
-        return <span className="px-2.5 py-1 bg-orange-100 text-orange-800 text-xs font-bold rounded-full border border-orange-300">Ditangguhkan</span>;
+        return (
+          <div className="inline-flex flex-col items-start gap-0.5">
+            <span className="px-2.5 py-1 bg-orange-100 text-orange-900 text-xs font-bold rounded-full border border-orange-300">
+              {item.keputusanKadilmilti ? 'Ditangguhkan Kadilmilti' : 'Ditangguhkan'}
+            </span>
+            {item.keputusanKadilmilti && (
+              <span className="text-[10px] text-orange-700 font-semibold">✓ Selesai Diputuskan & TTD</span>
+            )}
+          </div>
+        );
       case 'DIBATALKAN':
         return (
           <div className="inline-flex flex-col items-start">
@@ -402,7 +425,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-slate-900 truncate max-w-[170px]">{item.namaPegawai}</span>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">
-                    {item.status === 'MENUNGGU_VERIFIKASI_HR' ? 'Verifikasi HR' : item.status === 'MENUNGGU_ATASAN_LANGSUNG' ? 'Atasan Langsung' : 'Kadilmilti'}
+                    {item.status === 'MENUNGGU_VERIFIKASI_HR'
+                      ? 'Verifikasi HR'
+                      : item.status === 'MENUNGGU_ATASAN_LANGSUNG'
+                      ? 'Atasan Langsung'
+                      : isAtasanProposedSuspension(item)
+                      ? 'Kadilmilti (Usulan Tangguhkan)'
+                      : 'Kadilmilti'}
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-700">{item.jabatan}</div>
@@ -438,7 +467,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
               </div>
             </div>
             <span className="text-xs font-bold px-3 py-1 bg-indigo-50 text-indigo-700 rounded-full border border-indigo-200">
-              {activeMyLeaves.filter(p => p.status.startsWith('MENUNGGU')).length} Berkas Aktif
+              {activeMyLeaves.filter(p => isPendingStatus(p)).length} Berkas Aktif
             </span>
           </div>
 
@@ -455,7 +484,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                       </h4>
                     </div>
                     <div>
-                      {getStatusBadge(item.status)}
+                      {getStatusBadge(item)}
                     </div>
                   </div>
 
@@ -470,18 +499,56 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                     </div>
 
                     {/* Step 2: Atasan Langsung */}
-                    <div className={`p-2 rounded-lg border text-center ${isKepala ? 'bg-sky-50 border-sky-200 text-sky-800' : item.persetujuanAtasanLangsung ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold' : item.verifikasiHr ? 'bg-amber-50 border-amber-300 text-amber-900 font-bold animate-pulse' : 'bg-slate-100 border-slate-200 text-slate-400'}`}>
+                    <div className={`p-2 rounded-lg border text-center ${
+                      isKepala
+                        ? 'bg-sky-50 border-sky-200 text-sky-800'
+                        : item.persetujuanAtasanLangsung?.keputusan === 'TANGGUHKAN'
+                        ? 'bg-orange-50 border-orange-300 text-orange-900 font-semibold'
+                        : item.persetujuanAtasanLangsung?.keputusan === 'TOLAK'
+                        ? 'bg-rose-50 border-rose-300 text-rose-900 font-semibold'
+                        : item.persetujuanAtasanLangsung
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold'
+                        : item.verifikasiHr
+                        ? 'bg-amber-50 border-amber-300 text-amber-900 font-bold animate-pulse'
+                        : 'bg-slate-100 border-slate-200 text-slate-400'
+                    }`}>
                       <div className="font-bold">2. Pertimbangan Atasan</div>
                       <div className="text-[10px] mt-0.5">
-                        {isKepala ? '⚡ Bypass (Kepala Pengadilan)' : item.persetujuanAtasanLangsung ? '✓ Disetujui Atasan' : '⏳ Menunggu Atasan'}
+                        {isKepala
+                          ? '⚡ Bypass (Kepala Pengadilan)'
+                          : item.persetujuanAtasanLangsung?.keputusan === 'TANGGUHKAN'
+                          ? '⚠️ Usulan Ditangguhkan'
+                          : item.persetujuanAtasanLangsung?.keputusan === 'TOLAK'
+                          ? '✕ Ditolak Atasan'
+                          : item.persetujuanAtasanLangsung
+                          ? '✓ Disetujui Atasan'
+                          : '⏳ Menunggu Atasan'}
                       </div>
                     </div>
 
                     {/* Step 3: Kadilmilti */}
-                    <div className={`p-2 rounded-lg border text-center ${item.keputusanKadilmilti ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold' : (item.persetujuanAtasanLangsung || isKepala) ? 'bg-amber-50 border-amber-300 text-amber-900 font-bold animate-pulse' : 'bg-slate-100 border-slate-200 text-slate-400'}`}>
+                    <div className={`p-2 rounded-lg border text-center ${
+                      item.keputusanKadilmilti
+                        ? item.keputusanKadilmilti.keputusan === 'TANGGUHKAN'
+                          ? 'bg-orange-50 border-orange-300 text-orange-900 font-semibold'
+                          : item.keputusanKadilmilti.keputusan === 'TOLAK'
+                          ? 'bg-rose-50 border-rose-300 text-rose-900 font-semibold'
+                          : 'bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold'
+                        : (isAwaitingKadilmilti(item) || (isKepala && item.verifikasiHr))
+                        ? 'bg-amber-50 border-amber-300 text-amber-900 font-bold animate-pulse'
+                        : 'bg-slate-100 border-slate-200 text-slate-400'
+                    }`}>
                       <div className="font-bold">3. Keputusan Kadilmilti</div>
                       <div className="text-[10px] mt-0.5">
-                        {item.keputusanKadilmilti ? '✓ Surat Izin Terbit' : '⏳ Menunggu Keputusan'}
+                        {item.keputusanKadilmilti
+                          ? item.keputusanKadilmilti.keputusan === 'TANGGUHKAN'
+                            ? '⚠️ Ditangguhkan Resmi'
+                            : item.keputusanKadilmilti.keputusan === 'TOLAK'
+                            ? '✕ Ditolak Kadilmilti'
+                            : '✓ Surat Izin Terbit'
+                          : isAtasanProposedSuspension(item)
+                          ? '⏳ Menunggu Pengesahan'
+                          : '⏳ Menunggu Keputusan'}
                       </div>
                     </div>
                   </div>
@@ -733,7 +800,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                           {item.tanggalMulai} s/d {item.tanggalSelesai}
                           <span className="block text-[10px] text-slate-400">({item.jumlahHari} hari)</span>
                         </td>
-                        <td className="p-3">{getStatusBadge(item.status)}</td>
+                        <td className="p-3">{getStatusBadge(item)}</td>
                         <td className="p-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">
                             {/* Show Batal Cuti button if request belongs to current user and has not been verified by HR */}

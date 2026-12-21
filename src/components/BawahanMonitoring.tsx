@@ -12,12 +12,10 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
   const [searchTerm, setSearchTerm] = useState('');
 
   // Determine who are the subordinates for the logged-in user
-  // If Kadilmilti, can view ALL employees or direct officers
-  // If Atasan Langsung, views employees where atasanLangsungId === currentUser.id
   let mySubordinates = pegawaiList.filter(p => p.atasanLangsungId === currentUser.id);
 
-  if (currentUser.role === 'KADILMILTI' || currentUser.role === 'ADMIN' || currentUser.role === 'HR') {
-    // If Kadilmilti / HR, show all subordinates or offer view
+  if (currentUser.role === 'KADILMILTI' || currentUser.role === 'ADMIN') {
+    // Kadilmilti and Admin oversee all court personnel
     mySubordinates = pegawaiList.filter(p => p.id !== currentUser.id);
   }
 

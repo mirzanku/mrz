@@ -314,10 +314,17 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
   const alApproval = activePermohonan.persetujuanAtasanLangsung || (activePermohonan as any).atasanLangsungApproval;
   const kadilmiltiApproval = activePermohonan.keputusanKadilmilti || (activePermohonan as any).kadilmiltiApproval;
 
-  // Check approval states for signature rendering
-  const isAlApproved = 
-    (alApproval?.keputusan === 'SETUJU' || alApproval?.keputusan === 'SETUJU_PERUBAHAN') ||
-    (!alApproval?.keputusan && (activePermohonan.status === 'MENUNGGU_KADILMILTI' || activePermohonan.status === 'DISETUJUI' || activePermohonan.status === 'DISETUJUI_DENGAN_PERUBAHAN'));
+  // Check approval/decision states for signature rendering
+  const isAlDecided = 
+    Boolean(alApproval?.keputusan) ||
+    activePermohonan.status === 'MENUNGGU_KADILMILTI' ||
+    activePermohonan.status === 'DISETUJUI' ||
+    activePermohonan.status === 'DISETUJUI_DENGAN_PERUBAHAN';
+
+  const isKadilmiltiDecided =
+    Boolean(kadilmiltiApproval?.keputusan) ||
+    activePermohonan.status === 'DISETUJUI' ||
+    activePermohonan.status === 'DISETUJUI_DENGAN_PERUBAHAN';
 
   const isKadilmiltiApproved = 
     (kadilmiltiApproval?.keputusan === 'SETUJU' || kadilmiltiApproval?.keputusan === 'SETUJU_PERUBAHAN') ||
@@ -709,7 +716,7 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
                   <div className="col-span-6 border border-slate-300 bg-slate-50/80 p-1 rounded min-h-[48px]">
                     <p className="font-bold text-slate-900 underline mb-0.5">Catatan Atasan Langsung :</p>
                     <p className="italic text-slate-800 font-medium leading-tight text-[11.5px]">
-                      "{alApproval?.catatan || 'Disetujui sesuai dengan ketentuan dinas yang berlaku.'}"
+                      "{alApproval?.catatan || (isAlDecided ? 'Disetujui sesuai dengan ketentuan dinas yang berlaku.' : 'Menunggu pertimbangan Atasan Langsung.')}"
                     </p>
                   </div>
 
@@ -720,7 +727,7 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
                     </p>
 
                     <div className="w-full text-center relative my-0.5">
-                      {isAlApproved ? (
+                      {isAlDecided ? (
                         atasanLangsungObj?.ttdDigitalUrl ? (
                           <img 
                             src={atasanLangsungObj.ttdDigitalUrl} 
@@ -735,7 +742,7 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
                       ) : (
                         <div className="my-0.5 border border-dashed border-slate-300 rounded px-2 py-0.5 text-center bg-slate-50/50 w-full max-w-[170px] mx-auto">
                           <span className="text-[9.5px] font-bold text-slate-400 italic uppercase block">
-                            ( Belum Disetujui Atasan )
+                            ( Belum Diproses Atasan )
                           </span>
                         </div>
                       )}
@@ -792,7 +799,7 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
                     <div className="border border-slate-300 bg-slate-50/80 p-1 rounded mb-0.5">
                       <p className="font-bold text-slate-900 underline mb-0.5">Catatan Kadilmilti :</p>
                       <p className="italic text-slate-800 font-medium text-[11px]">
-                        "{kadilmiltiApproval?.catatan || 'Disetujui untuk dilaksanakan sebagaimana mestinya.'}"
+                        "{kadilmiltiApproval?.catatan || (isKadilmiltiDecided ? 'Disetujui untuk dilaksanakan sebagaimana mestinya.' : 'Menunggu keputusan final Kepala Pengadilan Militer Tinggi.')}"
                       </p>
                     </div>
 
@@ -812,7 +819,7 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
                     </p>
 
                     <div className="w-full text-center relative my-0.5">
-                      {isKadilmiltiApproved ? (
+                      {isKadilmiltiDecided ? (
                         <>
                            {/* Cap Stempel Dinas Resmi Satker (Posisi Kiri TTD Kadilmilti) */}
                           {(instansiConfig.stempelUrl || kadilmiltiObj?.stempelDigitalUrl) && (
@@ -845,7 +852,7 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
                       ) : (
                         <div className="my-0.5 border border-dashed border-slate-300 rounded px-2 py-0.5 text-center bg-slate-50/50 w-full max-w-[170px] mx-auto">
                           <span className="text-[9.5px] font-bold text-slate-400 italic uppercase block">
-                            ( Belum Disetujui Kadilmilti )
+                            ( Belum Diputuskan Kadilmilti )
                           </span>
                         </div>
                       )}
@@ -1035,9 +1042,13 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId }) => {
                       )}
                     </>
                   ) : (
-                    <div className="my-1 border border-dashed border-slate-300 rounded-xl px-3 py-1 text-center bg-slate-50/50 max-w-[200px] mx-auto">
+                    <div className="my-1 border border-dashed border-slate-300 rounded-xl px-3 py-1 text-center bg-slate-50/50 max-w-[220px] mx-auto">
                       <span className="text-[10px] font-bold text-slate-400 italic uppercase block">
-                        ( Belum Disetujui / Belum Ditandatangani )
+                        {kadilmiltiApproval?.keputusan === 'TANGGUHKAN'
+                          ? '( Permohonan Ditangguhkan Kadilmilti )'
+                          : kadilmiltiApproval?.keputusan === 'TOLAK'
+                          ? '( Permohonan Ditolak Kadilmilti )'
+                          : '( Belum Disetujui / Belum Ditandatangani )'}
                       </span>
                     </div>
                   )}
