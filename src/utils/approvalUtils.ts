@@ -1,4 +1,6 @@
-import { MetadataPenangguhan, Pegawai, PermohonanCuti, PlhDelegation } from '../types';
+import { HrScope, MetadataPenangguhan, Pegawai, PermohonanCuti, PlhDelegation } from '../types';
+import { getInactiveLifecycleLabel, isInactivePermohonan, resolveLifecycleStatus } from './cancellationStateMachine';
+import { normalizeSatkerId } from './satkerMaster';
 
 export interface PlhAuthorityFlags {
   isCurrentUserPlhKadilmilti?: boolean;
@@ -17,7 +19,150 @@ export function isKadilmiltiRole(role: string): boolean {
   return (KADILMILTI_ROLES as readonly string[]).includes(role);
 }
 
+export { normalizeSatkerId };
+
+export function extractSatkerId(
+  entity?: {
+    satkerId?: string | null;
+    satker_id?: string | null;
+    unitBagian?: string | null;
+    jabatan?: string | null;
+    role?: string | null;
+  } | null
+): string {
+  if (!entity) return 'DILMILTI_V';
+
+  const explicit = normalizeSatkerId(entity.satkerId || entity.satker_id);
+  if (explicit) return explicit;
+
+  const text = `${entity.unitBagian || ''} ${entity.jabatan || ''}`;
+  const normText = normalizeSatkerId(text);
+  if (normText && normText !== 'DILMILTI_V') {
+    return normText;
+  }
+
+  const roleUpper = String(entity.role || '').trim().toUpperCase();
+  const lower = text.toLowerCase();
+  const mentionsSatker =
+    roleUpper === 'HR_DILMIL' ||
+    roleUpper === 'HR_DILMILTOR' ||
+    roleUpper === 'KADILMIL' ||
+    roleUpper === 'KADILMILTOR' ||
+    lower.includes('dilmiltor') ||
+    (lower.includes('pengadilan militer') && !lower.includes('tinggi')) ||
+    (lower.includes('dilmil') && !lower.includes('dilmilti'));
+
+  if (mentionsSatker) {
+    const unitNorm = normalizeSatkerId(entity.unitBagian);
+    return unitNorm && unitNorm !== 'DILMILTI_V' ? unitNorm : 'SATKER_UMUM';
+  }
+
+  return 'DILMILTI_V';
+}
+
+export function resolvePegawaiHrScope(
+  pegawai?: {
+    role?: string | null;
+    hrScope?: HrScope | string | null;
+    satkerId?: string | null;
+    satker_id?: string | null;
+    unitBagian?: string | null;
+    jabatan?: string | null;
+  } | null
+): HrScope {
+  if (!pegawai) return 'DILMILTI_V';
+
+  const roleUpper = String(pegawai.role || '').trim().toUpperCase();
+  const explicitScope = String(pegawai.hrScope || '').trim().toUpperCase();
+  const satkerId = extractSatkerId(pegawai);
+
+  if (explicitScope === 'SATKER') return 'SATKER';
+  if (explicitScope === 'DILMILTI_V') {
+    if ((roleUpper === 'HR_DILMIL' || roleUpper === 'HR_DILMILTOR') && satkerId !== 'DILMILTI_V') {
+      return 'SATKER';
+    }
+    return 'DILMILTI_V';
+  }
+
+  if (roleUpper === 'HR_DILMIL' || roleUpper === 'HR_DILMILTOR') {
+    return 'SATKER';
+  }
+
+  if (satkerId && satkerId !== 'DILMILTI_V') {
+    return 'SATKER';
+  }
+
+  return 'DILMILTI_V';
+}
+
+export function resolveApplicantScope(
+  permohonan?: Partial<PermohonanCuti> | null,
+  pemohonPegawai?: Pegawai | null
+): {
+  scope: HrScope;
+  satkerId: string;
+  escalatedToDilmilti: boolean;
+} {
+  const permSatker = normalizeSatkerId(permohonan?.satkerId || (permohonan as any)?.satker_id);
+  const pegSatker = pemohonPegawai ? extractSatkerId(pemohonPegawai) : '';
+  const permTextSatker = permohonan ? extractSatkerId(permohonan) : 'DILMILTI_V';
+
+  const satkerId =
+    (permSatker && permSatker !== 'DILMILTI_V' ? permSatker : '') ||
+    (pegSatker && pegSatker !== 'DILMILTI_V' ? pegSatker : '') ||
+    (permTextSatker && permTextSatker !== 'DILMILTI_V' ? permTextSatker : '') ||
+    permSatker ||
+    pegSatker ||
+    'DILMILTI_V';
+
+  const scope: HrScope =
+    satkerId !== 'DILMILTI_V'
+      ? 'SATKER'
+      : permohonan?.scope === 'SATKER' || pemohonPegawai?.hrScope === 'SATKER'
+      ? 'SATKER'
+      : 'DILMILTI_V';
+
+  const escalatedToDilmilti = Boolean(
+    permohonan?.escalatedToDilmilti ||
+      (permohonan as any)?.eskalasiDilmilti ||
+      (permohonan as any)?.eskalasiBanding ||
+      (permohonan as any)?.persetujuanTingkatBanding
+  );
+
+  return {
+    scope,
+    satkerId,
+    escalatedToDilmilti
+  };
+}
+
+export function isHrAuthorizedForPermohonan(
+  hrPegawai: Pegawai | null | undefined,
+  permohonan: Partial<PermohonanCuti> | null | undefined,
+  pemohonPegawai?: Pegawai | null
+): boolean {
+  if (!hrPegawai || !isHrRole(hrPegawai.role)) return false;
+  const appScope = resolveApplicantScope(permohonan, pemohonPegawai);
+  const hrScope = resolvePegawaiHrScope(hrPegawai);
+  const hrSatker = extractSatkerId(hrPegawai);
+
+  if (appScope.scope === 'DILMILTI_V') {
+    return hrScope === 'DILMILTI_V';
+  }
+
+  if (hrScope === 'SATKER' && hrSatker === appScope.satkerId) {
+    return true;
+  }
+
+  if (appScope.escalatedToDilmilti && hrScope === 'DILMILTI_V') {
+    return true;
+  }
+
+  return false;
+}
+
 export function isApprovedFinal(p: PermohonanCuti): boolean {
+  if (isInactivePermohonan(p)) return false;
   return p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN';
 }
 
@@ -27,6 +172,7 @@ export function isApprovedFinal(p: PermohonanCuti): boolean {
  * Mendukung baik status modern (MENUNGGU_KADILMILTI) maupun data lama (DITANGGUHKAN tanpa keputusanKadilmilti).
  */
 export function isAtasanProposedSuspension(p: PermohonanCuti): boolean {
+  if (isInactivePermohonan(p)) return false;
   return (
     !p.keputusanKadilmilti &&
     p.persetujuanAtasanLangsung?.keputusan === 'TANGGUHKAN' &&
@@ -39,6 +185,7 @@ export function isAtasanProposedSuspension(p: PermohonanCuti): boolean {
  * termasuk berkas lama yang berstatus DITANGGUHKAN dari Atasan Langsung tetapi belum diputuskan Kadilmilti.
  */
 export function isAwaitingKadilmilti(p: PermohonanCuti): boolean {
+  if (isInactivePermohonan(p)) return false;
   if (p.status === 'MENUNGGU_KADILMILTI') return true;
   if (p.status === 'DITANGGUHKAN' && !p.keputusanKadilmilti && p.persetujuanAtasanLangsung?.keputusan === 'TANGGUHKAN') {
     return true;
@@ -51,6 +198,7 @@ export function isAwaitingKadilmilti(p: PermohonanCuti): boolean {
  * sehingga Surat/Berita Acara Penangguhan dapat dicetak.
  */
 export function isOfficiallySuspended(p: PermohonanCuti): boolean {
+  if (isInactivePermohonan(p)) return false;
   if (p.status !== 'DITANGGUHKAN') return false;
   if (isAtasanProposedSuspension(p)) return false;
   return Boolean(p.keputusanKadilmilti || p.metadataPenangguhan?.disahkanOlehNama);
@@ -61,6 +209,7 @@ export function isOfficiallySuspended(p: PermohonanCuti): boolean {
  * yang masih berjalan dalam alur persetujuan.
  */
 export function hasActiveCancellationRequest(p: PermohonanCuti): boolean {
+  if (isInactivePermohonan(p)) return false;
   const tahap = p.pengajuanPembatalan?.tahap;
   return tahap === 'MENUNGGU_VERIFIKASI_HR' || tahap === 'MENUNGGU_ATASAN_LANGSUNG' || tahap === 'MENUNGGU_KADILMILTI';
 }
@@ -69,6 +218,7 @@ export function hasActiveCancellationRequest(p: PermohonanCuti): boolean {
  * Menentukan apakah permohonan masih aktif berjalan dalam alur persetujuan (belum final).
  */
 export function isPendingStatus(p: PermohonanCuti): boolean {
+  if (isInactivePermohonan(p)) return false;
   return (p.status || '').startsWith('MENUNGGU') || isAwaitingKadilmilti(p);
 }
 
@@ -76,6 +226,7 @@ export function isPendingStatus(p: PermohonanCuti): boolean {
  * Menentukan apakah pemohon boleh membatalkan langsung (hanya sebelum keputusan final).
  */
 export function canApplicantCancelDirectly(p: PermohonanCuti, userId: string): boolean {
+  if (isInactivePermohonan(p)) return false;
   return p.pegawaiId === userId && isPendingStatus(p) && !p.keputusanKadilmilti;
 }
 
@@ -83,6 +234,7 @@ export function canApplicantCancelDirectly(p: PermohonanCuti, userId: string): b
  * Menentukan apakah pemohon dapat mengajukan permohonan pembatalan/penangguhan (setelah disetujui).
  */
 export function canApplicantRequestCancellation(p: PermohonanCuti, userId: string): boolean {
+  if (isInactivePermohonan(p)) return false;
   return p.pegawaiId === userId && isApprovedFinal(p) && !hasActiveCancellationRequest(p);
 }
 
@@ -93,6 +245,7 @@ export function canApplicantRequestCancellation(p: PermohonanCuti, userId: strin
 export function isQuotaCurrentlyDeducted(p: PermohonanCuti): boolean {
   if (p.jenisCuti !== 'CUTI_TAHUNAN') return false;
   if (typeof p.kuotaSudahDipotong === 'boolean') return p.kuotaSudahDipotong;
+  if (isInactivePermohonan(p)) return false;
   return isApprovedFinal(p);
 }
 
@@ -135,6 +288,10 @@ export function getSuspensionMetadata(p: PermohonanCuti): MetadataPenangguhan {
  * serta pengajuan pembatalan/penangguhan pasca-persetujuan.
  */
 export function getReadableStatusLabel(p: PermohonanCuti): string {
+  const lifecycle = resolveLifecycleStatus(p);
+  if (lifecycle !== 'ACTIVE') {
+    return getInactiveLifecycleLabel(p);
+  }
   if (hasActiveCancellationRequest(p) && p.pengajuanPembatalan) {
     const jenisLabel = p.pengajuanPembatalan.jenis === 'PENANGGUHAN' ? 'PENANGGUHAN' : 'PEMBATALAN';
     return `${isApprovedFinal(p) ? 'DISETUJUI' : p.status} • USULAN ${jenisLabel}`;
@@ -197,7 +354,7 @@ export function getDocumentWatermarkInfo(p: PermohonanCuti): {
   if (isApprovedFinal(p)) {
     return {
       text: p.status === 'DISETUJUI_DENGAN_PERUBAHAN' ? 'DISETUJUI (PERUBAHAN)' : 'DISAHKAN — DISETUJUI',
-      subtext: 'E-CUTI DILMILTI V MAKASSAR',
+      subtext: 'LOSARI DILMILTI V MAKASSAR',
       colorClass: 'text-emerald-700/14',
       borderClass: 'border-emerald-700/20'
     };
@@ -230,7 +387,9 @@ export function canUserProcessCancellationRequest(
   if (!request || !hasActiveCancellationRequest(request) || !request.pengajuanPembatalan) return false;
   const tahap = request.pengajuanPembatalan.tahap;
   if (tahap === 'MENUNGGU_VERIFIKASI_HR') {
-    return isHrRole(currentUser.role) || currentUser.role === 'ADMIN';
+    if (currentUser.role === 'ADMIN') return true;
+    const applicant = pegawaiList.find(peg => peg.id === request.pegawaiId);
+    return isHrAuthorizedForPermohonan(currentUser, request, applicant);
   }
   if (tahap === 'MENUNGGU_ATASAN_LANGSUNG') {
     if (currentUser.role === 'ADMIN') return true;
@@ -259,11 +418,13 @@ export function canUserApproveAtCurrentStage(
   pegawaiList: Pegawai[],
   plhFlags: PlhAuthorityFlags = {}
 ): boolean {
-  if (!request) return false;
+  if (!request || isInactivePermohonan(request)) return false;
 
-  // Stage 1: Waiting for HR Verification
+  // Stage 1: Waiting for HR Verification (strictly separated HR Dilmilti vs HR Satker)
   if (request.status === 'MENUNGGU_VERIFIKASI_HR') {
-    return isHrRole(currentUser.role) || currentUser.role === 'ADMIN';
+    if (currentUser.role === 'ADMIN') return true;
+    const applicant = pegawaiList.find(peg => peg.id === request.pegawaiId);
+    return isHrAuthorizedForPermohonan(currentUser, request, applicant);
   }
 
   // Stage 2: Waiting for Atasan Langsung Recommendation
@@ -402,13 +563,34 @@ export function canUserViewOrPrintPermohonan(
   // (a) Pemilik / pemohon berkas itu sendiri (semua role termasuk ATASAN_LANGSUNG)
   if (request.pegawaiId === currentUser.id) return true;
 
-  // (b) Admin sistem, (c) HR / verifikator, (d) Kadilmilti / Pimpinan
-  if (
-    currentUser.role === 'ADMIN' ||
-    isHrRole(currentUser.role) ||
-    isKadilmiltiRole(currentUser.role)
-  ) {
+  // (b) Admin sistem & Kadilmilti V (Pejabat Berwenang Tingkat Tinggi)
+  if (currentUser.role === 'ADMIN' || currentUser.role === 'KADILMILTI') {
     return true;
+  }
+
+  const applicant = pegawaiList.find(peg => peg.id === request.pegawaiId);
+
+  // (c) HR / Verifikator sesuai cakupan (DILMILTI_V vs SATKER berdasarkan satker_id)
+  if (isHrRole(currentUser.role)) {
+    if (isHrAuthorizedForPermohonan(currentUser, request, applicant)) {
+      return true;
+    }
+    // HR Dilmilti V tetap berwenang melihat/mengarsipkan berkas Kadilmil Satker yang diputuskan Kadilmilti V
+    if (
+      resolvePegawaiHrScope(currentUser) === 'DILMILTI_V' &&
+      (applicant?.role === 'KADILMIL' || applicant?.role === 'KADILMILTOR' || Boolean(request.keputusanKadilmilti))
+    ) {
+      return true;
+    }
+  }
+
+  // (d) Kadilmil / Kadilmiltor Satker: hanya untuk satker terkait
+  if (currentUser.role === 'KADILMIL' || currentUser.role === 'KADILMILTOR') {
+    const userSatker = extractSatkerId(currentUser);
+    const reqScope = resolveApplicantScope(request, applicant);
+    if (userSatker && userSatker === reqScope.satkerId) {
+      return true;
+    }
   }
 
   // (e) Plh tugas harian yang ditunjuk langsung pada permohonan

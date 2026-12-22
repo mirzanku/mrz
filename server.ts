@@ -3,6 +3,49 @@ import fs from 'fs';
 import path from 'path';
 import mysql from 'mysql2/promise';
 import { createServer as createViteServer } from 'vite';
+import {
+  DEFAULT_FONNTE_EVENT_TEMPLATES,
+  formatDateWita,
+  formatDateTimeWita,
+  formatDateRangeWita,
+  formatFonnteMessageForRecipient,
+  formatSatkerDisplayName,
+  formatTestAdminMessage,
+  isLegacyOrDefaultTemplate
+} from './src/utils/fonnteFormatting';
+import {
+  buildVerifiedBackupPackage,
+  extractBackupObject,
+  sanitizePegawaiForBackup,
+  validateBackupPackage
+} from './src/utils/serverBackupUtils';
+import {
+  extractSatkerId,
+  isHrAuthorizedForPermohonan,
+  normalizeSatkerId,
+  resolveApplicantScope,
+  resolveAuthoritativeStageRecipientsForServer,
+  resolvePegawaiHrScope,
+  STAGE_POLICY_MATRIX
+} from './src/utils/fonnteRouting';
+import { INITIAL_PEGAWAI } from './src/data/initialData';
+import {
+  buildCancelledByMetadata,
+  buildCancellationSummary,
+  buildStructuredAuditEntry,
+  CancellationActionType,
+  formatWitaAuditTimestamp,
+  getInactiveLifecycleLabel,
+  isInactivePermohonan,
+  resolveLifecycleStatus,
+  validateCancellationTransition
+} from './src/utils/cancellationStateMachine';
+import {
+  formatFifoDeductionText,
+  normalizeKuotaCutiForSave,
+  rollbackFifoDeduction
+} from './src/utils/leaveBalanceUtils';
+import { isQuotaCurrentlyDeducted } from './src/utils/approvalUtils';
 
 async function startServer() {
   const app = express();
@@ -11,8 +54,8 @@ async function startServer() {
   // Trust proxy for reverse proxy (nginx / Apache) headers (X-Forwarded-Host, X-Forwarded-Proto)
   app.set('trust proxy', true);
 
-  app.use(express.json({ limit: '5mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+  app.use(express.json({ limit: '50mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
   // CORS Middleware with whitelist for production domains & local development
   const allowedOrigins = [
@@ -86,6 +129,9 @@ async function startServer() {
   // Persistent Server JSON Store (atomic writes to prevent corruption across HP/PC requests)
   const STORE_DIR = path.resolve(process.cwd(), 'data');
   const STORE_FILE = path.resolve(STORE_DIR, 'ecuti-store.json');
+  const SYSTEM_CONFIG_FILE = path.resolve(STORE_DIR, 'system-config.json');
+  const AUDIT_LOGS_FILE = path.resolve(STORE_DIR, 'audit-logs.json');
+  const BACKUP_DIR = path.resolve(STORE_DIR, 'backups');
   const FONNTE_CONFIG_FILE = path.resolve(STORE_DIR, 'fonnte-config.json');
   const FONNTE_LOGS_FILE = path.resolve(STORE_DIR, 'fonnte-logs.json');
 
@@ -139,6 +185,105 @@ async function startServer() {
 
   const writeServerStore = (data: ServerStoreData) => {
     writeAtomicJsonFile(STORE_FILE, data);
+  };
+
+  // System config helpers moved near top of startServer() for shared endpoint access
+
+  const enrichFonnteLogEntry = (entry: any) => {
+    if (!entry || typeof entry !== 'object') return entry;
+    const ts = entry.timestamp || new Date().toISOString();
+    return {
+      ...entry,
+      timestamp: ts,
+      timestampWita: entry.timestampWita || formatDateWita(ts),
+      timestampDisplayWita: entry.timestampDisplayWita || formatDateTimeWita(ts)
+    };
+  };
+
+  const readFonnteLogs = (): any[] => {
+    try {
+      ensureStoreDir();
+      if (!fs.existsSync(FONNTE_LOGS_FILE)) return [];
+      const parsed = JSON.parse(fs.readFileSync(FONNTE_LOGS_FILE, 'utf-8'));
+      return Array.isArray(parsed) ? parsed.map(enrichFonnteLogEntry) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const appendFonnteLog = (entry: any) => {
+    try {
+      const normalizedEntry = enrichFonnteLogEntry(entry);
+      const current = readFonnteLogs();
+      const updated = [normalizedEntry, ...current].slice(0, 200);
+      writeAtomicJsonFile(FONNTE_LOGS_FILE, updated);
+    } catch (err) {
+      console.error('Failed writing Fonnte log:', err);
+    }
+  };
+
+  const markFonnteLogsSupersededOnCancel = (
+    permohonanId: string,
+    reason: string,
+    actorName: string,
+    waktuWita: string
+  ): number => {
+    try {
+      const targetId = String(permohonanId || '').trim();
+      if (!targetId) return 0;
+      const current = readFonnteLogs();
+      let updatedCount = 0;
+      const nextLogs = current.map((entry: any) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const entryReqId = String(entry.permohonanId || entry.requestId || '').trim();
+        const entryStage = String(entry.stage || '').trim().toUpperCase();
+        if (
+          entryReqId === targetId &&
+          entryStage !== 'CANCELLED' &&
+          entryStage !== 'REVOKED' &&
+          entryStage !== 'TEST_ADMIN' &&
+          !entry.supersededByCancellation
+        ) {
+          updatedCount += 1;
+          return {
+            ...entry,
+            supersededByCancellation: true,
+            cancelledAtWita: waktuWita,
+            cancelledByName: actorName,
+            cancellationReason: reason,
+            note: entry.note || `Dihentikan / ditandai non-aktif pada ${waktuWita} karena permohonan ${targetId} dibatalkan.`
+          };
+        }
+        return entry;
+      });
+      if (updatedCount > 0) {
+        writeAtomicJsonFile(FONNTE_LOGS_FILE, nextLogs);
+      }
+      return updatedCount;
+    } catch (err) {
+      console.error('Failed marking Fonnte logs superseded:', err);
+      return 0;
+    }
+  };
+
+  const normalizeLifecycleFieldsOnPermohonan = (item: any) => {
+    if (!item || typeof item !== 'object') return item;
+    const lifecycleStatus = resolveLifecycleStatus(item);
+    const isInactive = lifecycleStatus !== 'ACTIVE';
+    const enriched = {
+      ...item,
+      lifecycleStatus,
+      isInactive
+    };
+    if (isInactive) {
+      const summary = buildCancellationSummary(enriched);
+      if (summary) {
+        enriched.cancellationSummary = summary;
+      }
+    } else if ('cancellationSummary' in enriched) {
+      delete enriched.cancellationSummary;
+    }
+    return enriched;
   };
 
   const mergePegawaiLists = (existing: any[], incoming: any[]): any[] => {
@@ -211,8 +356,12 @@ async function startServer() {
     const incomingTime = Date.parse(incoming.updatedAt || incoming.serverSavedAt || incoming.tanggalPengajuan || '') || 0;
     const existingRank = getStatusRank(existing);
     const incomingRank = getStatusRank(incoming);
+    const existingLifecycle = resolveLifecycleStatus(existing);
+    const incomingLifecycle = resolveLifecycleStatus(incoming);
 
-    const preferIncoming = incomingTime > existingTime || (incomingTime === existingTime && incomingRank >= existingRank) || incomingRank > existingRank;
+    const preferIncoming =
+      (existingLifecycle === 'ACTIVE' || incomingLifecycle !== 'ACTIVE') &&
+      (incomingTime > existingTime || (incomingTime === existingTime && incomingRank >= existingRank) || incomingRank > existingRank);
     const base = preferIncoming ? { ...existing, ...incoming } : { ...incoming, ...existing };
 
     // Always preserve richest nested approval/metadata fields
@@ -224,6 +373,25 @@ async function startServer() {
     base.rekomendasiBatalAtasan = incoming.rekomendasiBatalAtasan || existing.rekomendasiBatalAtasan;
     base.pengajuanPembatalan = incoming.pengajuanPembatalan || existing.pengajuanPembatalan;
     base.alasanBatal = incoming.alasanBatal || existing.alasanBatal;
+    base.cancelledBy = incoming.cancelledBy || existing.cancelledBy;
+    base.cancelledAtWita = incoming.cancelledAtWita || existing.cancelledAtWita;
+    base.voidedAtWita = incoming.voidedAtWita || existing.voidedAtWita;
+    base.archivedAtWita = incoming.archivedAtWita || existing.archivedAtWita;
+
+    // Never allow an already-inactive record to revert to ACTIVE during merges
+    if (incomingLifecycle === 'ARCHIVED' || existingLifecycle === 'ARCHIVED') {
+      base.lifecycleStatus = 'ARCHIVED';
+    } else if (incomingLifecycle === 'VOID' || existingLifecycle === 'VOID') {
+      base.lifecycleStatus = 'VOID';
+    } else if (incomingLifecycle === 'CANCELLED' || existingLifecycle === 'CANCELLED') {
+      base.lifecycleStatus = 'CANCELLED';
+      if (existingLifecycle !== 'ACTIVE' && incomingLifecycle === 'ACTIVE') {
+        base.status = existing.status;
+      }
+    } else {
+      base.lifecycleStatus = 'ACTIVE';
+    }
+
     base.auditTrail = mergeAuditTrails(
       Array.isArray(existing.auditTrail) ? existing.auditTrail : [],
       Array.isArray(incoming.auditTrail) ? incoming.auditTrail : []
@@ -328,21 +496,55 @@ async function startServer() {
     }
   };
 
-  const validatePermohonanPayload = (body: any): { valid: boolean; message?: string } => {
+  const isValidIsoDateOnly = (raw: string): boolean => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+    const parsed = new Date(`${raw}T00:00:00Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === raw;
+  };
+
+  const validatePermohonanPayload = (
+    body: any,
+    options: { isNew?: boolean } = {}
+  ): { valid: boolean; message?: string } => {
     if (!body || typeof body !== 'object') {
       return { valid: false, message: 'Payload permohonan tidak valid.' };
     }
     const id = typeof body.id === 'string' ? body.id.trim() : '';
     const pegawaiId = typeof body.pegawaiId === 'string' ? body.pegawaiId.trim() : '';
     const jenisCuti = typeof body.jenisCuti === 'string' ? body.jenisCuti.trim() : '';
-    const tanggalMulai = typeof body.tanggalMulai === 'string' ? body.tanggalMulai.trim() : '';
-    const tanggalSelesai = typeof body.tanggalSelesai === 'string' ? body.tanggalSelesai.trim() : '';
+    const tanggalMulai = typeof body.tanggalMulai === 'string' ? body.tanggalMulai.trim().slice(0, 10) : '';
+    const tanggalSelesai = typeof body.tanggalSelesai === 'string' ? body.tanggalSelesai.trim().slice(0, 10) : '';
+    const alasanCuti = typeof body.alasanCuti === 'string' ? body.alasanCuti.trim() : '';
+    const alamatSelamaCuti = typeof body.alamatSelamaCuti === 'string' ? body.alamatSelamaCuti.trim() : '';
+    const noHpSelamaCuti = typeof body.noHpSelamaCuti === 'string' ? body.noHpSelamaCuti.trim() : '';
+    const jumlahHari = Number(body.jumlahHari);
 
     if (!id || id.length > 80) return { valid: false, message: 'ID permohonan wajib diisi dan valid.' };
     if (!pegawaiId || pegawaiId.length > 80) return { valid: false, message: 'ID pegawai pemohon wajib diisi.' };
     if (!jenisCuti || jenisCuti.length > 80) return { valid: false, message: 'Jenis cuti wajib diisi.' };
-    if (!/^\d{4}-\d{2}-\d{2}/.test(tanggalMulai)) return { valid: false, message: 'Tanggal mulai cuti tidak valid.' };
-    if (!/^\d{4}-\d{2}-\d{2}/.test(tanggalSelesai)) return { valid: false, message: 'Tanggal selesai cuti tidak valid.' };
+    if (!isValidIsoDateOnly(tanggalMulai)) return { valid: false, message: 'Tanggal mulai cuti tidak valid (YYYY-MM-DD).' };
+    if (!isValidIsoDateOnly(tanggalSelesai)) return { valid: false, message: 'Tanggal selesai cuti tidak valid (YYYY-MM-DD).' };
+    if (tanggalSelesai < tanggalMulai) {
+      return { valid: false, message: 'Tanggal selesai cuti tidak boleh lebih awal dari tanggal mulai.' };
+    }
+    if (!Number.isFinite(jumlahHari) || jumlahHari <= 0) {
+      return { valid: false, message: 'Jumlah hari cuti wajib lebih dari 0.' };
+    }
+    if (!alasanCuti) {
+      return { valid: false, message: 'Alasan permohonan cuti wajib diisi sebelum ID permohonan diterbitkan.' };
+    }
+    if (!alamatSelamaCuti) {
+      return { valid: false, message: 'Alamat selama cuti wajib diisi sebelum ID permohonan diterbitkan.' };
+    }
+    if (noHpSelamaCuti && !isValidWhatsAppNumber(noHpSelamaCuti)) {
+      return { valid: false, message: 'Nomor HP/WhatsApp selama cuti tidak valid (format 08... atau 628...).' };
+    }
+    if (options.isNew && resolveLifecycleStatus(body) !== 'ACTIVE') {
+      return {
+        valid: false,
+        message: 'Tidak dapat menerbitkan ID cuti baru langsung dalam status non-aktif / dibatalkan.'
+      };
+    }
     return { valid: true };
   };
 
@@ -370,14 +572,25 @@ async function startServer() {
     }
   });
 
-  // Persistent Storage Read Endpoint (merges MySQL when available + atomic server store)
-  app.get('/api/storage/permohonan', async (_req, res) => {
+  // Persistent Storage Read Endpoint (merges MySQL when available + atomic server store + lifecycle filter support)
+  app.get('/api/storage/permohonan', async (req, res) => {
     try {
       const store = readServerStore();
       const mysqlState = await tryReadMysqlPermohonan();
-      const permohonan = mysqlState.connected
+      const merged = mysqlState.connected
         ? mergePermohonanCollections(store.permohonan, mysqlState.rows)
         : store.permohonan;
+      let permohonan = merged.map(normalizeLifecycleFieldsOnPermohonan);
+
+      const includeInactiveRaw = String(req.query.includeInactive ?? '').trim().toLowerCase();
+      const lifecycleFilter = String(req.query.lifecycle ?? '').trim().toUpperCase();
+      if (includeInactiveRaw === 'false' || includeInactiveRaw === '0') {
+        permohonan = permohonan.filter((item: any) => !item.isInactive);
+      }
+      if (lifecycleFilter && ['ACTIVE', 'CANCELLED', 'VOID', 'ARCHIVED'].includes(lifecycleFilter)) {
+        permohonan = permohonan.filter((item: any) => item.lifecycleStatus === lifecycleFilter);
+      }
+
       const backend = mysqlState.connected ? 'MYSQL+SERVER_STORE' : 'SERVER_STORE';
       return res.json({
         success: true,
@@ -394,10 +607,25 @@ async function startServer() {
     }
   });
 
-  // Persistent Storage Save Endpoint (Create or Upsert)
+  // Persistent Storage Save Endpoint (Create or Upsert - strict pre-ID validation)
   app.post('/api/storage/permohonan', async (req, res) => {
     const incoming = req.body?.permohonan || req.body;
-    const check = validatePermohonanPayload(incoming);
+    const store = readServerStore();
+    const incomingId = typeof incoming?.id === 'string' ? incoming.id.trim() : '';
+    const existing = incomingId
+      ? store.permohonan.find((item: any) => String(item.id) === incomingId)
+      : undefined;
+
+    if (existing && isInactivePermohonan(existing)) {
+      return res.status(409).json({
+        success: false,
+        blocked: true,
+        lifecycleStatus: resolveLifecycleStatus(existing),
+        message: `ID cuti ${existing.id} berstatus ${getInactiveLifecycleLabel(existing)} dan tidak dapat dimodifikasi.`
+      });
+    }
+
+    const check = validatePermohonanPayload(incoming, { isNew: !existing });
     if (!check.valid) {
       return res.status(400).json({ success: false, message: check.message });
     }
@@ -411,20 +639,20 @@ async function startServer() {
         jenisCuti: String(incoming.jenisCuti).trim(),
         tanggalMulai: String(incoming.tanggalMulai).slice(0, 10),
         tanggalSelesai: String(incoming.tanggalSelesai).slice(0, 10),
-        jumlahHari: Math.max(0, Number(incoming.jumlahHari) || 0),
+        jumlahHari: Math.max(1, Number(incoming.jumlahHari) || 1),
+        lifecycleStatus: resolveLifecycleStatus(incoming),
         serverSavedAt: savedAt,
         updatedAt: savedAt
       };
 
-      const store = readServerStore();
-      const existing = store.permohonan.find((item: any) => String(item.id) === sanitizedRecord.id);
       const mergedRecord = existing ? mergePermohonanRecord(existing, sanitizedRecord) : sanitizedRecord;
       mergedRecord.serverSavedAt = savedAt;
       mergedRecord.updatedAt = savedAt;
+      const normalizedRecord = normalizeLifecycleFieldsOnPermohonan(mergedRecord);
 
       const updatedList = existing
-        ? store.permohonan.map((item: any) => (String(item.id) === mergedRecord.id ? mergedRecord : item))
-        : [mergedRecord, ...store.permohonan];
+        ? store.permohonan.map((item: any) => (String(item.id) === normalizedRecord.id ? normalizedRecord : item))
+        : [normalizedRecord, ...store.permohonan];
 
       writeServerStore({
         version: 1,
@@ -433,13 +661,13 @@ async function startServer() {
         pegawai: store.pegawai
       });
 
-      const mysqlSaved = await tryUpsertMysqlPermohonan(mergedRecord);
+      const mysqlSaved = await tryUpsertMysqlPermohonan(normalizedRecord);
       const backend = mysqlSaved ? 'MYSQL+SERVER_STORE' : 'SERVER_STORE';
 
       return res.json({
         success: true,
         backend,
-        permohonan: mergedRecord,
+        permohonan: normalizedRecord,
         savedAt,
         message: mysqlSaved
           ? 'Permohonan tersimpan permanen ke MySQL & penyimpanan server.'
@@ -453,7 +681,7 @@ async function startServer() {
     }
   });
 
-  // Persistent Storage Update Endpoint (Merge approval/status/audit updates)
+  // Persistent Storage Update Endpoint (Guards inactive IDs & logs cancellations)
   app.post('/api/storage/permohonan/update', async (req, res) => {
     const incoming = req.body?.permohonan || req.body;
     const id = typeof incoming?.id === 'string' ? incoming.id.trim() : '';
@@ -467,9 +695,57 @@ async function startServer() {
       const existing = store.permohonan.find((item: any) => String(item.id) === id);
 
       if (!existing) {
-        const check = validatePermohonanPayload(incoming);
+        const check = validatePermohonanPayload(incoming, { isNew: true });
         if (!check.valid) {
           return res.status(404).json({ success: false, message: 'Permohonan tidak ditemukan di server dan payload tidak lengkap.' });
+        }
+      }
+
+      const incomingLifecycle = resolveLifecycleStatus(incoming);
+      const existingLifecycle = existing ? resolveLifecycleStatus(existing) : 'ACTIVE';
+      const requesterRole = String(req.headers['x-user-role'] || '').trim().toUpperCase();
+
+      if (existing && existingLifecycle !== 'ACTIVE') {
+        const isAdminArchiving =
+          requesterRole === 'ADMIN' &&
+          incomingLifecycle === 'ARCHIVED' &&
+          existingLifecycle !== 'ARCHIVED';
+        if (!isAdminArchiving) {
+          return res.status(409).json({
+            success: false,
+            blocked: true,
+            lifecycleStatus: existingLifecycle,
+            message: `Pembaruan ditolak: ID cuti ${id} sudah berstatus ${getInactiveLifecycleLabel(existing)} dan terkunci.`
+          });
+        }
+      }
+
+      if (existing && String(existing.status || '').toUpperCase() === 'DITOLAK' && incomingLifecycle === 'ACTIVE' && String(incoming.status || '').toUpperCase() !== 'DITOLAK') {
+        return res.status(409).json({
+          success: false,
+          blocked: true,
+          message: `Pembaruan ditolak: Permohonan ${id} sudah berstatus DITOLAK final.`
+        });
+      }
+
+      if (existingLifecycle === 'ACTIVE' && incomingLifecycle !== 'ACTIVE') {
+        const reasonCandidate = String(
+          incoming?.cancelledBy?.alasan ||
+          incoming?.alasanBatal ||
+          incoming?.keputusanKadilmilti?.catatan ||
+          ''
+        ).trim();
+        if (!reasonCandidate) {
+          return res.status(400).json({
+            success: false,
+            message: 'Alasan pembatalan / penonaktifan wajib diisi dan tidak boleh kosong.'
+          });
+        }
+        if ((incomingLifecycle === 'VOID' || incomingLifecycle === 'ARCHIVED') && requesterRole && requesterRole !== 'ADMIN') {
+          return res.status(403).json({
+            success: false,
+            message: `Akses ditolak: Status ${incomingLifecycle} hanya dapat ditetapkan oleh Administrator.`
+          });
         }
       }
 
@@ -479,10 +755,11 @@ async function startServer() {
 
       mergedRecord.updatedAt = savedAt;
       mergedRecord.serverSavedAt = savedAt;
+      const normalizedRecord = normalizeLifecycleFieldsOnPermohonan(mergedRecord);
 
       const updatedList = existing
-        ? store.permohonan.map((item: any) => (String(item.id) === id ? mergedRecord : item))
-        : [mergedRecord, ...store.permohonan];
+        ? store.permohonan.map((item: any) => (String(item.id) === id ? normalizedRecord : item))
+        : [normalizedRecord, ...store.permohonan];
 
       writeServerStore({
         version: 1,
@@ -491,13 +768,29 @@ async function startServer() {
         pegawai: store.pegawai
       });
 
-      const mysqlSaved = await tryUpsertMysqlPermohonan(mergedRecord);
+      if (normalizedRecord.isInactive) {
+        const cancelReason = String(
+          normalizedRecord.cancelledBy?.alasan ||
+          normalizedRecord.alasanBatal ||
+          'Permohonan dibatalkan / dinonaktifkan.'
+        ).trim();
+        const actorName = String(normalizedRecord.cancelledBy?.nama || 'Pejabat / Pemohon');
+        const waktuWita = String(
+          normalizedRecord.cancelledAtWita ||
+          normalizedRecord.voidedAtWita ||
+          normalizedRecord.archivedAtWita ||
+          formatWitaAuditTimestamp()
+        );
+        markFonnteLogsSupersededOnCancel(id, cancelReason, actorName, waktuWita);
+      }
+
+      const mysqlSaved = await tryUpsertMysqlPermohonan(normalizedRecord);
       const backend = mysqlSaved ? 'MYSQL+SERVER_STORE' : 'SERVER_STORE';
 
       return res.json({
         success: true,
         backend,
-        permohonan: mergedRecord,
+        permohonan: normalizedRecord,
         savedAt,
         message: 'Perubahan permohonan tersimpan di server.'
       });
@@ -509,7 +802,182 @@ async function startServer() {
     }
   });
 
-  // Anti-IDOR Single Leave Document Endpoint (Ownership + Role + Hierarchy)
+  // Unified Cancellation / Void / Archive Endpoint (Enforces State Machine, Role/Scope, WITA Audit, FIFO Rollback & Fonnte Halt)
+  app.post('/api/storage/permohonan/cancel', async (req, res) => {
+    const requesterId = String(req.headers['x-user-id'] || '').trim();
+    const requesterRole = String(req.headers['x-user-role'] || '').trim().toUpperCase();
+    if (!requesterId || !requesterRole) {
+      return res.status(401).json({
+        success: false,
+        message: 'Identitas pengguna (x-user-id dan x-user-role) wajib disertakan untuk pembatalan.'
+      });
+    }
+
+    const body = req.body || {};
+    const permohonanId = String(body.permohonanId || body.permohonan?.id || '').trim();
+    const actionType = String(body.actionType || '').trim() as CancellationActionType;
+    const reason = String(body.reason || body.alasan || '').trim();
+    const targetStatus = body.targetStatus === 'DITANGGUHKAN' ? 'DITANGGUHKAN' : 'DIBATALKAN';
+
+    if (!permohonanId || !actionType) {
+      return res.status(400).json({
+        success: false,
+        message: 'permohonanId dan actionType pembatalan wajib diisi.'
+      });
+    }
+
+    try {
+      const store = readServerStore();
+      const sysCfg = readSystemConfig();
+      const effectivePegawaiList = mergePegawaiLists(INITIAL_PEGAWAI, store.pegawai || []);
+      const existing = (store.permohonan || []).find((item: any) => String(item.id) === permohonanId);
+
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          message: `Permohonan cuti ${permohonanId} tidak ditemukan di penyimpanan server.`
+        });
+      }
+
+      const actor = effectivePegawaiList.find((p: any) => String(p?.id) === requesterId);
+      if (!actor || String(actor.role || '').trim().toUpperCase() !== requesterRole) {
+        return res.status(403).json({
+          success: false,
+          message: 'Akses ditolak: identitas atau peran aktor tidak cocok dengan data personel aktif.'
+        });
+      }
+
+      const plhList = Array.isArray(sysCfg.plhDelegations) ? sysCfg.plhDelegations : [];
+      const actorPlhFlags = {
+        isCurrentUserPlhKadilmilti: plhList.some((d: any) => d?.aktif && d?.jabatanTarget === 'KADILMILTI' && String(d?.plhPegawaiId) === actor.id),
+        isCurrentUserPlhWakadilmilti: plhList.some((d: any) => d?.aktif && d?.jabatanTarget === 'WAKADILMILTI' && String(d?.plhPegawaiId) === actor.id),
+        isCurrentUserPlhAtasanLangsung: plhList.some((d: any) => d?.aktif && d?.jabatanTarget === 'ATASAN_LANGSUNG' && String(d?.plhPegawaiId) === actor.id)
+      };
+
+      const validation = validateCancellationTransition({
+        actionType,
+        actor,
+        permohonan: existing,
+        pegawaiList: effectivePegawaiList,
+        plhFlags: actorPlhFlags,
+        reason,
+        targetStatus
+      });
+
+      if (!validation.valid || !validation.normalizedReason) {
+        const statusCode = isInactivePermohonan(existing) && actionType !== 'ADMIN_ARCHIVE' ? 409 : 400;
+        return res.status(statusCode).json({
+          success: false,
+          blocked: statusCode === 409,
+          message: validation.message || 'Transisi pembatalan tidak diizinkan.'
+        });
+      }
+
+      const cleanReason = validation.normalizedReason;
+      const savedAt = new Date().toISOString();
+      const waktuWita = formatWitaAuditTimestamp(savedAt);
+      const nextLifecycleStatus = validation.nextLifecycleStatus || resolveLifecycleStatus(body.permohonan || existing);
+
+      // Reconcile server-side pegawai FIFO quota if server store indicates quota was deducted
+      let updatedPegawaiList = store.pegawai || [];
+      let quotaRollbackNote = '';
+      if (
+        (nextLifecycleStatus !== 'ACTIVE' || targetStatus === 'DITANGGUHKAN') &&
+        isQuotaCurrentlyDeducted(existing) &&
+        !(body.permohonan && body.permohonan.kuotaSudahDipotong === false)
+      ) {
+        const applicantInStore = effectivePegawaiList.find((p: any) => String(p?.id) === String(existing.pegawaiId));
+        if (applicantInStore) {
+          const { nextKuota, returned } = rollbackFifoDeduction(
+            applicantInStore.kuotaCuti,
+            existing.jumlahHari,
+            existing.rincianPotongKuota
+          );
+          const normalizedKuota = normalizeKuotaCutiForSave(nextKuota);
+          const updatedApplicant = { ...applicantInStore, kuotaCuti: normalizedKuota };
+          updatedPegawaiList = mergePegawaiLists(updatedPegawaiList, [updatedApplicant]);
+          quotaRollbackNote = `Rekonsiliasi server FIFO +${existing.jumlahHari} hari (${formatFifoDeductionText(returned)}).`;
+        }
+      }
+
+      const incomingSnapshot = body.permohonan && typeof body.permohonan === 'object' ? body.permohonan : {};
+      const mergedRecord = mergePermohonanRecord(existing, {
+        ...incomingSnapshot,
+        id: permohonanId,
+        alasanBatal: incomingSnapshot.alasanBatal || cleanReason,
+        lifecycleStatus: nextLifecycleStatus,
+        cancelledBy:
+          incomingSnapshot.cancelledBy ||
+          buildCancelledByMetadata({ actor, alasan: cleanReason, waktuWita }),
+        ...(nextLifecycleStatus === 'CANCELLED' ? { status: incomingSnapshot.status || 'DIBATALKAN', cancelledAtWita: incomingSnapshot.cancelledAtWita || waktuWita, kuotaSudahDipotong: false } : {}),
+        ...(nextLifecycleStatus === 'VOID' ? { status: 'DIBATALKAN', voidedAtWita: incomingSnapshot.voidedAtWita || waktuWita, cancelledAtWita: incomingSnapshot.cancelledAtWita || waktuWita, kuotaSudahDipotong: false } : {}),
+        ...(nextLifecycleStatus === 'ARCHIVED' ? { status: existing.status === 'DIBATALKAN' ? 'DIBATALKAN' : 'DIBATALKAN', archivedAtWita: incomingSnapshot.archivedAtWita || waktuWita, kuotaSudahDipotong: false } : {})
+      });
+
+      const hasRecentServerAudit = Array.isArray(mergedRecord.auditTrail) && mergedRecord.auditTrail.some(
+        (entry: any) =>
+          String(entry?.olehPegawaiId || '') === actor.id &&
+          String(entry?.alasan || '').trim() === cleanReason &&
+          String(entry?.statusSesudah || '').toUpperCase().includes(nextLifecycleStatus)
+      );
+      if (!hasRecentServerAudit) {
+        const auditEntry = buildStructuredAuditEntry({
+          actor,
+          aksi: `${actionType} (${nextLifecycleStatus})`,
+          alasan: cleanReason,
+          statusSebelum: String(existing.status || ''),
+          statusSesudah: nextLifecycleStatus === 'ACTIVE' ? targetStatus : nextLifecycleStatus,
+          dampakKuota: quotaRollbackNote || (incomingSnapshot.kuotaSudahDipotong === false ? 'Kuota telah direkonsiliasi / tetap utuh.' : 'Tidak ada pemotongan kuota.'),
+          timestamp: savedAt
+        });
+        mergedRecord.auditTrail = [...(Array.isArray(mergedRecord.auditTrail) ? mergedRecord.auditTrail : []), auditEntry];
+      }
+
+      mergedRecord.updatedAt = savedAt;
+      mergedRecord.serverSavedAt = savedAt;
+      const normalizedRecord = normalizeLifecycleFieldsOnPermohonan(mergedRecord);
+
+      const updatedPermohonanList = store.permohonan.map((item: any) =>
+        String(item.id) === permohonanId ? normalizedRecord : item
+      );
+
+      writeServerStore({
+        version: 1,
+        updatedAt: savedAt,
+        permohonan: updatedPermohonanList,
+        pegawai: updatedPegawaiList
+      });
+
+      let haltedFonnteLogs = 0;
+      if (normalizedRecord.isInactive) {
+        haltedFonnteLogs = markFonnteLogsSupersededOnCancel(
+          permohonanId,
+          cleanReason,
+          actor.nama,
+          waktuWita
+        );
+      }
+
+      const mysqlSaved = await tryUpsertMysqlPermohonan(normalizedRecord);
+      const backend = mysqlSaved ? 'MYSQL+SERVER_STORE' : 'SERVER_STORE';
+
+      return res.json({
+        success: true,
+        backend,
+        permohonan: normalizedRecord,
+        haltedFonnteLogs,
+        savedAt,
+        message: `Permohonan ${permohonanId} berhasil diproses (${nextLifecycleStatus}).`
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal memproses pembatalan permohonan di server: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  // Anti-IDOR Single Leave Document Endpoint (Ownership + Role + Hierarchy + Lifecycle Metadata)
   app.get('/api/storage/permohonan/:id', async (req, res) => {
     const docId = String(req.params.id || '').trim();
     const requesterId = String(req.headers['x-user-id'] || '').trim();
@@ -534,14 +1002,36 @@ async function startServer() {
         return res.status(404).json({ success: false, message: 'Dokumen permohonan cuti tidak ditemukan.' });
       }
 
+      const effectivePegawaiList = mergePegawaiLists(INITIAL_PEGAWAI, store.pegawai || []);
+      const requesterPegawai = effectivePegawaiList.find((p: any) => String(p?.id) === requesterId);
+      const applicantPegawai = effectivePegawaiList.find((p: any) => String(p?.id) === String(doc.pegawaiId));
+
       const isOwner = String(doc.pegawaiId) === requesterId;
-      const isPrivileged = requesterRole === 'ADMIN' || HR_ROLES.has(requesterRole) || KADILMILTI_ROLES.has(requesterRole);
+      let isPrivileged = requesterRole === 'ADMIN' || requesterRole === 'KADILMILTI';
+      if (!isPrivileged && HR_ROLES.has(requesterRole)) {
+        const hrEntity = requesterPegawai || { id: requesterId, role: requesterRole };
+        if (isHrAuthorizedForPermohonan(hrEntity, doc, applicantPegawai)) {
+          isPrivileged = true;
+        } else if (
+          resolvePegawaiHrScope(hrEntity) === 'DILMILTI_V' &&
+          (applicantPegawai?.role === 'KADILMIL' || applicantPegawai?.role === 'KADILMILTOR' || Boolean(doc.keputusanKadilmilti))
+        ) {
+          isPrivileged = true;
+        }
+      } else if (!isPrivileged && KADILMILTI_ROLES.has(requesterRole)) {
+        const reqSatker = extractSatkerId(requesterPegawai || { role: requesterRole });
+        const appScope = resolveApplicantScope(doc, applicantPegawai);
+        if (reqSatker === appScope.satkerId) {
+          isPrivileged = true;
+        }
+      }
+
       const isAssignedPlh = doc.plhPegawaiId && String(doc.plhPegawaiId) === requesterId;
       const isInApprovalTrail =
         String(doc.verifikasiHr?.olehPegawaiId || '') === requesterId ||
         String(doc.persetujuanAtasanLangsung?.olehPegawaiId || '') === requesterId ||
         String(doc.keputusanKadilmilti?.olehPegawaiId || '') === requesterId;
-      const recursiveSubs = getRecursiveSubordinateIdsServer(requesterId, store.pegawai || []);
+      const recursiveSubs = getRecursiveSubordinateIdsServer(requesterId, effectivePegawaiList);
       const isSupervisor = recursiveSubs.has(String(doc.pegawaiId));
 
       if (!isOwner && !isPrivileged && !isAssignedPlh && !isInApprovalTrail && !isSupervisor) {
@@ -551,7 +1041,14 @@ async function startServer() {
         });
       }
 
-      return res.json({ success: true, permohonan: doc });
+      const normalizedDoc = normalizeLifecycleFieldsOnPermohonan(doc);
+      return res.json({
+        success: true,
+        permohonan: normalizedDoc,
+        lifecycleStatus: normalizedDoc.lifecycleStatus,
+        isInactive: normalizedDoc.isInactive,
+        cancellationSummary: normalizedDoc.cancellationSummary ?? null
+      });
     } catch (err: any) {
       return res.status(500).json({
         success: false,
@@ -1216,7 +1713,14 @@ async function startServer() {
   };
 
   app.post('/api/notifications/dispatch', async (req, res) => {
-    const { event, receiver, notification, channels } = req.body || {};
+    const body = req.body || {};
+    const { event, receiver, notification, channels } = body;
+    if (body.cc || body.bcc || body.broadcast || Array.isArray(body.receivers)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Broadcast / CC global tidak diizinkan.'
+      });
+    }
     if (!event || !notification?.judul || !receiver?.nama) {
       return res.status(400).json({
         success: false,
@@ -1270,7 +1774,7 @@ async function startServer() {
         event,
         to: receiver.email || '',
         receiverName: receiver.nama,
-        subject: `[E-Cuti Dilmilti] ${notification.judul}`,
+        subject: `[LOSARI Dilmilti V Makassar] ${notification.judul}`,
         message: notification.pesan,
         linkId: notification.linkId || null,
         timestamp: new Date().toISOString()
@@ -1278,15 +1782,27 @@ async function startServer() {
     }
 
     if (whatsappEnabled) {
-      dispatched.whatsapp = await sendWebhook(waUrl, 'WhatsApp', {
-        channel: 'whatsapp',
-        event,
-        phone: receiver.noHp || '',
-        receiverName: receiver.nama,
-        message: `*E-Cuti Dilmilti*\n*${notification.judul}*\n${notification.pesan}`,
-        linkId: notification.linkId || null,
-        timestamp: new Date().toISOString()
-      });
+      const rawWaPhone = String(receiver.noHp || '').trim();
+      if (/[,;\n]/.test(rawWaPhone)) {
+        notes.push('WhatsApp: multi-nomor/broadcast ditolak.');
+        dispatched.whatsapp = 'gagal';
+      } else {
+        const normalizedWaPhone = normalizeWhatsAppNumber(rawWaPhone);
+        if (!isValidWhatsAppNumber(normalizedWaPhone)) {
+          notes.push('WhatsApp: nomor penerima kosong atau tidak valid format 628...');
+          dispatched.whatsapp = 'siaga';
+        } else {
+          dispatched.whatsapp = await sendWebhook(waUrl, 'WhatsApp', {
+            channel: 'whatsapp',
+            event,
+            phone: normalizedWaPhone,
+            receiverName: receiver.nama,
+            message: `*[LOSARI Dilmilti V Makassar]*\n*${notification.judul}*\n${notification.pesan}`,
+            linkId: notification.linkId || null,
+            timestamp: new Date().toISOString()
+          });
+        }
+      }
     }
 
     return res.json({
@@ -1300,18 +1816,7 @@ async function startServer() {
   // Fonnte WhatsApp Gateway Configuration, Logs, Test & Non-Blocking Dispatch
   // =========================================================================
   const DEFAULT_FONNTE_TEMPLATES: Record<string, string> = {
-    PENGAJUAN_BARU:
-      '*E-Cuti Dilmilti V Makassar*\nPengajuan cuti baru masuk:\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Jenis: {jenis_cuti}\n• Tanggal: {tanggal_mulai} s/d {tanggal_selesai} ({jumlah_hari} hari)\n• Status: {status}\nMohon segera ditindaklanjuti pada aplikasi.',
-    VERIFIKASI_HR:
-      '*E-Cuti Dilmilti V Makassar*\nUpdate Verifikasi HR:\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Status: {status}\n• Pejabat: {pejabat}\n• Catatan: {catatan}',
-    PERTIMBANGAN_ATASAN:
-      '*E-Cuti Dilmilti V Makassar*\nUpdate Pertimbangan Atasan Langsung:\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Status: {status}\n• Pejabat: {pejabat}\n• Catatan: {catatan}',
-    KEPUTUSAN_KADILMILTI:
-      '*E-Cuti Dilmilti V Makassar*\nKeputusan Final Pejabat Berwenang:\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Jenis: {jenis_cuti}\n• Tanggal: {tanggal_mulai} s/d {tanggal_selesai}\n• Status: {status}\n• Pejabat: {pejabat}\n• Catatan: {catatan}\nSilakan unduh/cetak dokumen resmi pada aplikasi.',
-    PEMBATALAN_PENCABUTAN:
-      '*E-Cuti Dilmilti V Makassar*\nPemberitahuan Pembatalan / Pencabutan:\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Status: {status}\n• Oleh: {pejabat}\n• Alasan: {catatan}',
-    KONFIRMASI_PLH:
-      '*E-Cuti Dilmilti V Makassar*\nInformasi Pelaksana Harian (Plh):\n• Pemohon: {nama}\n• No. Surat: {nomor_surat}\n• Tanggal: {tanggal_mulai} s/d {tanggal_selesai}\n• Status/Konfirmasi: {status}\n• Catatan: {catatan}'
+    ...DEFAULT_FONNTE_EVENT_TEMPLATES
   };
 
   const DEFAULT_FONNTE_EVENTS: Record<string, boolean> = {
@@ -1349,6 +1854,15 @@ async function startServer() {
         };
       }
       const parsed = JSON.parse(fs.readFileSync(FONNTE_CONFIG_FILE, 'utf-8'));
+      const mergedTemplates: Record<string, string> = {
+        ...DEFAULT_FONNTE_TEMPLATES,
+        ...(parsed?.templates || {})
+      };
+      for (const k of Object.keys(DEFAULT_FONNTE_TEMPLATES)) {
+        if (typeof mergedTemplates[k] !== 'string' || isLegacyOrDefaultTemplate(mergedTemplates[k])) {
+          mergedTemplates[k] = DEFAULT_FONNTE_TEMPLATES[k];
+        }
+      }
       return {
         enabled: Boolean(parsed?.enabled),
         apiToken: typeof parsed?.apiToken === 'string' ? parsed.apiToken : '',
@@ -1362,7 +1876,7 @@ async function startServer() {
           ? parsed.delay.trim()
           : (process.env.FONNTE_DELAY || '2'),
         events: { ...DEFAULT_FONNTE_EVENTS, ...(parsed?.events || {}) },
-        templates: { ...DEFAULT_FONNTE_TEMPLATES, ...(parsed?.templates || {}) },
+        templates: mergedTemplates,
         updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : undefined
       };
     } catch (err) {
@@ -1409,40 +1923,45 @@ async function startServer() {
     };
   };
 
-  const readFonnteLogs = (): any[] => {
+  const sanitizeBaseUrl = (candidate?: string | null): string => {
+    const raw = String(candidate || '').trim().replace(/\/+$/, '');
+    if (!raw || raw === '-' || raw === '{-}') return '';
     try {
-      ensureStoreDir();
-      if (!fs.existsSync(FONNTE_LOGS_FILE)) return [];
-      const parsed = JSON.parse(fs.readFileSync(FONNTE_LOGS_FILE, 'utf-8'));
-      return Array.isArray(parsed) ? parsed : [];
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      if (!/^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(parsed.host)) return '';
+      if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?$/i.test(parsed.host)) return '';
+      const cleanPath = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.replace(/\/+$/, '') : '';
+      return `${parsed.protocol}//${parsed.host}${cleanPath}`;
     } catch {
-      return [];
+      return '';
     }
   };
 
-  const appendFonnteLog = (entry: any) => {
-    try {
-      const current = readFonnteLogs();
-      const updated = [entry, ...current].slice(0, 200);
-      writeAtomicJsonFile(FONNTE_LOGS_FILE, updated);
-    } catch (err) {
-      console.error('Failed writing Fonnte log:', err);
-    }
+  const resolveAppBaseUrl = (_req?: express.Request): string => {
+    const envUrl = sanitizeBaseUrl(process.env.APP_BASE_URL);
+    if (envUrl) return envUrl;
+    return 'https://cuti.dilmilti-makassar.go.id';
   };
 
-  const renderFonnteTemplate = (template: string, vars: Record<string, string | number | undefined>): string => {
-    return String(template || '').replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, key) => {
-      const val = vars[key];
-      return val !== undefined && val !== null && String(val).trim() !== '' ? String(val) : '-';
-    });
-  };
-
-  const requireAdminRole = (req: express.Request, res: express.Response): boolean => {
+  const requireAdminRole = (
+    req: express.Request,
+    res: express.Response,
+    resourceLabel = 'pengaturan gateway WhatsApp (Fonnte)'
+  ): boolean => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     const role = String(req.headers['x-user-role'] || '').trim().toUpperCase();
+    if (!role) {
+      res.status(401).json({
+        success: false,
+        message: 'Autentikasi diperlukan: sesi login Administrator tidak ditemukan.'
+      });
+      return false;
+    }
     if (role !== 'ADMIN') {
       res.status(403).json({
         success: false,
-        message: 'Akses ditolak: pengaturan gateway WhatsApp (Fonnte) hanya dapat dikelola oleh Administrator.'
+        message: `Akses ditolak: ${resourceLabel} hanya dapat dikelola oleh Administrator.`
       });
       return false;
     }
@@ -1460,6 +1979,14 @@ async function startServer() {
     if (!isSafeWebhookUrl(params.endpoint)) {
       return { ok: false, status: 0, errorMessage: 'Endpoint Fonnte tidak valid atau harus menggunakan HTTPS.' };
     }
+    const rawTarget = String(params.target || '').trim();
+    if (/[,;\s]/.test(rawTarget)) {
+      return { ok: false, status: 0, errorMessage: 'Diblokir anti-broadcast: target Fonnte wajib berisi tepat satu nomor WhatsApp.' };
+    }
+    const singleNormalizedTarget = normalizeWhatsAppNumber(rawTarget);
+    if (!isValidWhatsAppNumber(singleNormalizedTarget)) {
+      return { ok: false, status: 0, errorMessage: 'Nomor WhatsApp target tidak valid format 628...' };
+    }
     const scrubToken = (val: string) =>
       params.token ? val.split(params.token).join('[REDACTED]') : val;
 
@@ -1467,7 +1994,7 @@ async function startServer() {
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
       const formBody = new URLSearchParams();
-      formBody.set('target', params.target);
+      formBody.set('target', singleNormalizedTarget);
       formBody.set('message', params.message);
       formBody.set('countryCode', params.countryCode || '62');
       if (params.delay !== undefined && params.delay !== '') {
@@ -1529,6 +2056,13 @@ async function startServer() {
       };
     }
   };
+
+  // Ensure all Fonnte API endpoints always respond with JSON and disable proxy caching
+  app.use('/api/fonnte', (_req, res, next) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    next();
+  });
 
   app.get('/api/fonnte/config', (req, res) => {
     if (!requireAdminRole(req, res)) return;
@@ -1622,7 +2156,7 @@ async function startServer() {
 
   app.post('/api/fonnte/test', async (req, res) => {
     if (!requireAdminRole(req, res)) return;
-    const { targetPhone, message } = req.body || {};
+    const { targetPhone, message, satkerTujuan } = req.body || {};
     const cfg = readFonnteConfig();
     const resolved = resolveEffectiveFonnteToken(cfg);
 
@@ -1630,6 +2164,13 @@ async function startServer() {
       return res.status(400).json({
         success: false,
         message: 'API Token Fonnte belum dikonfigurasi (isi di form atau environment variable FONNTE_API_TOKEN).'
+      });
+    }
+
+    if (/[,;\n]/.test(String(targetPhone || ''))) {
+      return res.status(400).json({
+        success: false,
+        message: 'Uji kirim hanya mendukung satu nomor tujuan (broadcast banyak nomor dilarang).'
       });
     }
 
@@ -1641,8 +2182,16 @@ async function startServer() {
       });
     }
 
+    const testTimestamp = new Date();
+    const testRequestId = 'TEST-' + testTimestamp.getTime();
+    const requesterRole = String(req.headers['x-user-role'] || 'ADMIN').trim().toUpperCase();
+    const testSatker = String(satkerTujuan || '').trim() || 'Dilmilti V Makassar';
     const testMessage = String(message || '').trim() ||
-      `*Uji Coba E-Cuti Dilmilti V Makassar*\nKoneksi notifikasi WhatsApp melalui gateway Fonnte berjalan normal pada ${new Date().toLocaleString('id-ID')}.`;
+      formatTestAdminMessage({
+        timestamp: testTimestamp,
+        roleTujuan: requesterRole,
+        satkerTujuan: testSatker
+      });
 
     const result = await sendViaFonnteGateway({
       endpoint: cfg.endpoint,
@@ -1653,20 +2202,24 @@ async function startServer() {
       delay: '0'
     });
 
-    const logEntry = {
+    const logEntry = enrichFonnteLogEntry({
       id: 'WALOG-TEST-' + Date.now(),
-      timestamp: new Date().toISOString(),
+      timestamp: testTimestamp.toISOString(),
       event: 'TEST_ADMIN',
+      stage: 'TEST_ADMIN',
+      requestId: testRequestId,
       recipientName: 'Uji Coba Admin',
       recipientRole: 'ADMIN',
+      targetPhoneNormalized: normalizedTarget,
       targetPhoneMasked: maskPhoneForLog(normalizedTarget),
       status: result.ok ? 'sent' : 'failed',
-      idempotencyKey: 'TEST:' + Date.now(),
+      idempotencyKey: `${testRequestId}:TEST_ADMIN:ADMIN:${normalizedTarget}`,
+      appLinkAttached: false,
       httpStatus: result.status || undefined,
       rawResponse: result.rawResponse,
       errorMessage: result.errorMessage,
-      messagePreview: testMessage.slice(0, 120)
-    };
+      messagePreview: testMessage.slice(0, 140)
+    });
     appendFonnteLog(logEntry);
 
     if (!result.ok) {
@@ -1688,166 +2241,1163 @@ async function startServer() {
     });
   });
 
+  interface ServerSystemConfig {
+    instansiConfig: Record<string, any>;
+    numberingConfig: Record<string, any>;
+    plhDelegations: any[];
+    updatedAt: string;
+  }
+
+  const readSystemConfig = (): ServerSystemConfig => {
+    try {
+      ensureStoreDir();
+      if (!fs.existsSync(SYSTEM_CONFIG_FILE)) {
+        return {
+          instansiConfig: {},
+          numberingConfig: {},
+          plhDelegations: [],
+          updatedAt: new Date().toISOString()
+        };
+      }
+      const parsed = JSON.parse(fs.readFileSync(SYSTEM_CONFIG_FILE, 'utf-8'));
+      return {
+        instansiConfig: parsed?.instansiConfig && typeof parsed.instansiConfig === 'object' ? parsed.instansiConfig : {},
+        numberingConfig: parsed?.numberingConfig && typeof parsed.numberingConfig === 'object' ? parsed.numberingConfig : {},
+        plhDelegations: Array.isArray(parsed?.plhDelegations) ? parsed.plhDelegations : [],
+        updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString()
+      };
+    } catch {
+      return {
+        instansiConfig: {},
+        numberingConfig: {},
+        plhDelegations: [],
+        updatedAt: new Date().toISOString()
+      };
+    }
+  };
+
+  const writeSystemConfig = (cfg: ServerSystemConfig) => {
+    writeAtomicJsonFile(SYSTEM_CONFIG_FILE, cfg);
+  };
+
+  const inFlightStageRoleKeys = new Set<string>();
+
+  const resolveStageRoleSlot = (stageName: string, roleName: string): string => {
+    const s = String(stageName || '').trim().toUpperCase();
+    const r = String(roleName || '').trim().toUpperCase();
+    if (s === 'HR_APPROVED' || s === 'VERIFIED' || s === 'SUPERVISOR_APPROVED') {
+      return r === 'PEMOHON' ? 'PEMOHON' : 'PROCESSOR_NEXT';
+    }
+    if (r === 'PLH') return 'PEJABAT_OR_PLH';
+    return r;
+  };
+
   app.post('/api/fonnte/dispatch', (req, res) => {
     const body = req.body || {};
+    if (body.cc || body.bcc || body.broadcast || body.globalCc || body.allUsers) {
+      return res.status(400).json({
+        success: false,
+        message: 'Kebijakan anti-broadcast: parameter broadcast/CC global dilarang pada endpoint Fonnte.'
+      });
+    }
+
     const eventKey = String(body.event || '').trim().toUpperCase();
+    const stage = String(body.stage || '').trim().toUpperCase();
     const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
     const recipients = Array.isArray(body.recipients) ? body.recipients : [];
     const variables = body.variables && typeof body.variables === 'object' ? body.variables : {};
     const permohonanId = typeof body.permohonanId === 'string' ? body.permohonanId.trim() : undefined;
+    const requestScopeId =
+      typeof body.requestScopeId === 'string' && body.requestScopeId.trim()
+        ? body.requestScopeId.trim()
+        : permohonanId || idempotencyKey;
     const nomorSurat = typeof body.nomorSurat === 'string' ? body.nomorSurat.trim() : undefined;
+    const activeBaseUrl = resolveAppBaseUrl(req);
+    const tanggalCutiFormatted = formatDateRangeWita(variables.tanggal_mulai, variables.tanggal_selesai);
 
-    if (!eventKey || !(eventKey in DEFAULT_FONNTE_EVENTS) || recipients.length === 0) {
+    if (!eventKey || !(eventKey in DEFAULT_FONNTE_EVENTS) || !stage || !(stage in STAGE_POLICY_MATRIX) || !requestScopeId) {
       return res.status(400).json({
         success: false,
-        message: 'Payload dispatch Fonnte tidak lengkap.'
+        message: 'Payload dispatch Fonnte wajib menyertakan event, stage routing yang sah, dan requestScopeId / permohonanId.'
+      });
+    }
+
+    if (stage === 'PLH_ASSIGNED' && body.explicitPlhAction !== true) {
+      const blockedPlhReason =
+        'Trigger WA penunjukan Plh hanya dikirim saat aksi penunjukan Plh dilakukan secara eksplisit, bukan otomatis saat SUBMITTED.';
+      appendFonnteLog({
+        id: 'WALOG-BLK-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+        timestamp: new Date().toISOString(),
+        event: eventKey,
+        stage,
+        requestId: requestScopeId,
+        permohonanId,
+        nomorSurat,
+        tanggalCuti: tanggalCutiFormatted !== '-' ? tanggalCutiFormatted : undefined,
+        recipientName: 'Penunjukan Plh',
+        recipientRole: 'PLH',
+        targetPhoneMasked: '-',
+        status: 'skipped_policy_blocked',
+        idempotencyKey: `${requestScopeId}:${stage}:PLH:EXPLICIT_ACTION_REQUIRED`,
+        appLinkAttached: false,
+        skipReason: blockedPlhReason,
+        errorMessage: blockedPlhReason
+      });
+      return res.status(400).json({
+        success: false,
+        message: blockedPlhReason
       });
     }
 
     const cfg = readFonnteConfig();
     const resolved = resolveEffectiveFonnteToken(cfg);
     const store = readServerStore();
+    const sysCfg = readSystemConfig();
+    const effectivePegawaiList = mergePegawaiLists(INITIAL_PEGAWAI, store.pegawai || []);
     const storedPegawaiMap = new Map<string, any>();
-    for (const p of store.pegawai || []) {
+    for (const p of effectivePegawaiList) {
       if (p?.id) storedPegawaiMap.set(String(p.id), p);
+    }
+
+    const storedPermohonanDoc = permohonanId
+      ? (store.permohonan || []).find((p: any) => p && String(p.id) === permohonanId)
+      : undefined;
+
+    const effectiveLifecycleForDispatch = resolveLifecycleStatus(
+      storedPermohonanDoc || {
+        status: body.status || variables.status_terbaru,
+        lifecycleStatus: body.lifecycleStatus
+      }
+    );
+    const isCancellationStage = stage === 'CANCELLED' || stage === 'REVOKED';
+    if (
+      effectiveLifecycleForDispatch === 'VOID' ||
+      effectiveLifecycleForDispatch === 'ARCHIVED' ||
+      (effectiveLifecycleForDispatch === 'CANCELLED' && !isCancellationStage)
+    ) {
+      const blockedInactiveReason = `Pengiriman notifikasi tahap ${stage} diblokir karena ID cuti ${permohonanId || requestScopeId} berstatus non-aktif (${getInactiveLifecycleLabel(storedPermohonanDoc || { lifecycleStatus: effectiveLifecycleForDispatch })}).`;
+      appendFonnteLog({
+        id: 'WALOG-BLK-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+        timestamp: new Date().toISOString(),
+        event: eventKey,
+        stage,
+        requestId: requestScopeId,
+        permohonanId,
+        nomorSurat,
+        tanggalCuti: tanggalCutiFormatted !== '-' ? tanggalCutiFormatted : undefined,
+        recipientName: 'ID Cuti Non-Aktif',
+        recipientRole: 'SYSTEM_GUARD',
+        targetPhoneMasked: '-',
+        status: 'skipped_policy_blocked',
+        idempotencyKey: `${requestScopeId}:${stage}:INACTIVE_${effectiveLifecycleForDispatch}`,
+        appLinkAttached: false,
+        skipReason: blockedInactiveReason,
+        errorMessage: blockedInactiveReason
+      });
+      return res.status(409).json({
+        success: false,
+        blocked: true,
+        lifecycleStatus: effectiveLifecycleForDispatch,
+        message: blockedInactiveReason
+      });
+    }
+
+    const syntheticPermohonanDoc =
+      !storedPermohonanDoc && body.permohonanPegawaiId
+        ? {
+            id: permohonanId || requestScopeId,
+            nomorSurat: nomorSurat || '',
+            pegawaiId: String(body.permohonanPegawaiId).trim(),
+            namaPegawai: String(variables.nama || ''),
+            ...(typeof body.plhPegawaiId === 'string' && body.plhPegawaiId.trim()
+              ? { plhPegawaiId: body.plhPegawaiId.trim() }
+              : {}),
+            satkerId: typeof body.applicantSatkerId === 'string' ? body.applicantSatkerId : undefined,
+            scope: body.applicantScope === 'SATKER' || body.applicantScope === 'DILMILTI_V'
+              ? body.applicantScope
+              : undefined,
+            escalatedToDilmilti: typeof body.escalatedToDilmilti === 'boolean'
+              ? body.escalatedToDilmilti
+              : undefined
+          }
+        : undefined;
+
+    const permohonanForResolution = storedPermohonanDoc || syntheticPermohonanDoc || null;
+
+    const authoritative = resolveAuthoritativeStageRecipientsForServer({
+      stage,
+      permohonan: permohonanForResolution,
+      pegawaiList: effectivePegawaiList,
+      plhDelegations: sysCfg.plhDelegations || [],
+      suppliedRecipients: recipients,
+      directToPejabatBerwenang: typeof body.directToPejabatBerwenang === 'boolean'
+        ? body.directToPejabatBerwenang
+        : undefined,
+      applicantScope:
+        body.applicantScope === 'SATKER' || body.applicantScope === 'DILMILTI_V'
+          ? body.applicantScope
+          : undefined,
+      applicantSatkerId:
+        typeof body.applicantSatkerId === 'string' && body.applicantSatkerId.trim()
+          ? normalizeSatkerId(body.applicantSatkerId)
+          : undefined,
+      escalatedToDilmilti: typeof body.escalatedToDilmilti === 'boolean'
+        ? body.escalatedToDilmilti
+        : undefined
+    });
+
+    if (!authoritative.policyValid || (authoritative.allowedRecipients.length === 0 && authoritative.blockedRecipients.length > 0)) {
+      for (const blocked of authoritative.blockedRecipients) {
+        const bNorm = normalizeWhatsAppNumber(blocked.rawPhone || '');
+        appendFonnteLog({
+          id: 'WALOG-BLK-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+          timestamp: new Date().toISOString(),
+          event: eventKey,
+          stage,
+          requestId: requestScopeId,
+          permohonanId,
+          nomorSurat,
+          tanggalCuti: tanggalCutiFormatted !== '-' ? tanggalCutiFormatted : undefined,
+          recipientId: blocked.id,
+          recipientName: blocked.nama,
+          recipientRole: blocked.recipientRole,
+          hrScope: blocked.hrScope,
+          satkerId: blocked.satkerId,
+          targetPhoneNormalized: bNorm || undefined,
+          targetPhoneMasked: maskPhoneForLog(bNorm || blocked.rawPhone),
+          status: 'skipped_policy_blocked',
+          idempotencyKey: `${requestScopeId}:${stage}:${blocked.recipientRole}:${bNorm || blocked.id || 'BLOCKED'}`,
+          appLinkAttached: false,
+          skipReason: blocked.reason,
+          errorMessage: blocked.reason
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: authoritative.blockedRecipients[0]?.reason || 'Penerima ditolak oleh kebijakan anti-broadcast Fonnte.'
+      });
+    }
+
+    const existingLogs = readFonnteLogs();
+    const usedItemKeys = new Set<string>(
+      existingLogs
+        .filter((l: any) => l?.idempotencyKey && l.status !== 'failed' && l.status !== 'skipped_policy_blocked')
+        .map((l: any) => String(l.idempotencyKey))
+    );
+    const usedStageRoleKeys = new Set<string>(
+      existingLogs
+        .filter((l: any) => l && l.status !== 'failed' && l.status !== 'skipped_policy_blocked' && (l.requestId || l.permohonanId) && l.stage && l.recipientRole)
+        .map((l: any) => {
+          const reqKey = String(l.requestId || l.permohonanId).trim();
+          const stKey = String(l.stage).trim().toUpperCase();
+          const roleSlot = resolveStageRoleSlot(stKey, String(l.recipientRole));
+          return `${reqKey}:${stKey}:${roleSlot}`;
+        })
+    );
+
+    const sentPhonesInBatch = new Set<string>();
+    const skippedDuplicateEntries: any[] = [];
+    const dispatchQueue: Array<{
+      recipientId?: string;
+      recipientName: string;
+      recipientRole: string;
+      recipientHrScope: any;
+      recipientSatkerId: any;
+      rawPhone: string;
+      normalizedPhone: string;
+      itemKey: string;
+      stageRoleKey: string;
+    }> = [];
+
+    for (const r of authoritative.allowedRecipients) {
+      if (!r || typeof r !== 'object') continue;
+      const recipientId = r.id ? String(r.id) : undefined;
+      const recipientName = String(r.nama || recipientId || 'Penerima');
+      const recipientRole = String(r.recipientRole || r.role || 'PENERIMA').trim().toUpperCase();
+      const storedPegawai = recipientId ? storedPegawaiMap.get(recipientId) : undefined;
+      const recipientHrScope =
+        r.hrScope || (storedPegawai ? resolvePegawaiHrScope(storedPegawai) : authoritative.applicantScope);
+      const recipientSatkerId =
+        r.satkerId || (storedPegawai ? extractSatkerId(storedPegawai) : authoritative.applicantSatkerId);
+      const rawPhone = r.noHp || storedPegawai?.noHp || '';
+      const normalizedPhone = normalizeWhatsAppNumber(rawPhone);
+      const phonePart = normalizedPhone || recipientId || 'NO_PHONE';
+      const itemKey = `${requestScopeId}:${stage}:${recipientRole}:${phonePart}`;
+      const roleSlot = resolveStageRoleSlot(stage, recipientRole);
+      const stageRoleKey = `${requestScopeId}:${stage}:${roleSlot}`;
+
+      const isDupPhone = Boolean(normalizedPhone && sentPhonesInBatch.has(normalizedPhone));
+      const isDupItem = usedItemKeys.has(itemKey) || inFlightStageRoleKeys.has(itemKey);
+      const isDupStageRole = usedStageRoleKeys.has(stageRoleKey) || inFlightStageRoleKeys.has(stageRoleKey);
+
+      if (isDupPhone || isDupItem || isDupStageRole) {
+        const dupReason = isDupStageRole
+          ? `Duplikat peran pada tahap yang sama dicegah (${requestScopeId}, ${stage}, ${recipientRole}, ${maskPhoneForLog(normalizedPhone || rawPhone)}).`
+          : `Duplikat dicegah untuk (${requestScopeId}, ${stage}, ${recipientRole}, ${maskPhoneForLog(normalizedPhone || rawPhone)}).`;
+        skippedDuplicateEntries.push({
+          id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+          timestamp: new Date().toISOString(),
+          event: eventKey,
+          stage,
+          requestId: requestScopeId,
+          permohonanId,
+          nomorSurat,
+          tanggalCuti: tanggalCutiFormatted !== '-' ? tanggalCutiFormatted : undefined,
+          recipientId,
+          recipientName,
+          recipientRole,
+          hrScope: recipientHrScope,
+          satkerId: recipientSatkerId,
+          targetPhoneNormalized: normalizedPhone || undefined,
+          targetPhoneMasked: maskPhoneForLog(normalizedPhone || rawPhone),
+          status: 'skipped_duplicate',
+          idempotencyKey: itemKey,
+          appLinkAttached: false,
+          skipReason: dupReason,
+          errorMessage: dupReason
+        });
+        continue;
+      }
+
+      // Reserve synchronously before returning HTTP response to eliminate concurrent double dispatch
+      inFlightStageRoleKeys.add(stageRoleKey);
+      inFlightStageRoleKeys.add(itemKey);
+      if (normalizedPhone) sentPhonesInBatch.add(normalizedPhone);
+
+      dispatchQueue.push({
+        recipientId,
+        recipientName,
+        recipientRole,
+        recipientHrScope,
+        recipientSatkerId,
+        rawPhone,
+        normalizedPhone,
+        itemKey,
+        stageRoleKey
+      });
     }
 
     // Always return immediately so leave workflow is never blocked by WhatsApp gateway
     res.json({
       success: true,
-      queued: recipients.length,
-      message: 'Pengiriman notifikasi WhatsApp dijadwalkan di latar belakang.'
+      queued: dispatchQueue.length,
+      dedupSkippedCount: skippedDuplicateEntries.length,
+      blockedCount: authoritative.blockedRecipients.length,
+      diagnosticsCount: authoritative.diagnostics.length,
+      applicantScope: authoritative.applicantScope,
+      applicantSatkerId: authoritative.applicantSatkerId,
+      escalatedToDilmilti: authoritative.escalatedToDilmilti,
+      resolutionSource: authoritative.source,
+      requestId: requestScopeId,
+      stage,
+      message: 'Pengiriman notifikasi WhatsApp ter-scope dijadwalkan di latar belakang.'
     });
 
-    // Execute async non-blocking dispatch
+    // Execute async non-blocking dispatch (strictly deduplicated by 62... phone & (request_id, stage, role, phone))
     (async () => {
-      const existingLogs = readFonnteLogs();
-      const usedKeys = new Set<string>(
-        existingLogs
-          .filter((l: any) => l?.idempotencyKey && l.status !== 'failed')
-          .map((l: any) => String(l.idempotencyKey))
-      );
-
-      for (const r of recipients) {
-        if (!r || typeof r !== 'object') continue;
-        const recipientId = r.id ? String(r.id) : undefined;
-        const recipientName = String(r.nama || recipientId || 'Penerima');
-        const recipientRole = r.role ? String(r.role) : undefined;
-        const itemKey = idempotencyKey ? `${idempotencyKey}:${recipientId || recipientName}` : '';
-
-        if (itemKey && usedKeys.has(itemKey)) {
-          appendFonnteLog({
-            id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
-            timestamp: new Date().toISOString(),
-            event: eventKey,
-            permohonanId,
-            nomorSurat,
-            recipientId,
-            recipientName,
-            recipientRole,
-            targetPhoneMasked: maskPhoneForLog(r.noHp),
-            status: 'skipped_duplicate',
-            idempotencyKey: itemKey,
-            errorMessage: 'Duplikat dicegah (idempotency key sudah diproses).'
-          });
-          continue;
-        }
-
-        // Resolve phone number from server pegawai store first, then fallback to payload noHp
-        const storedPegawai = recipientId ? storedPegawaiMap.get(recipientId) : undefined;
-        const rawPhone = storedPegawai?.noHp || r.noHp || '';
-        const normalizedPhone = normalizeWhatsAppNumber(rawPhone);
-
-        const template = cfg.templates[eventKey] || DEFAULT_FONNTE_TEMPLATES[eventKey] || '';
-        const renderedMessage = renderFonnteTemplate(template, {
-          ...variables,
-          penerima: recipientName
-        });
-
-        if (!cfg.enabled || !cfg.events[eventKey] || !resolved.token) {
-          appendFonnteLog({
-            id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
-            timestamp: new Date().toISOString(),
-            event: eventKey,
-            permohonanId,
-            nomorSurat,
-            recipientId,
-            recipientName,
-            recipientRole,
-            targetPhoneMasked: maskPhoneForLog(normalizedPhone),
-            status: 'skipped_disabled',
-            idempotencyKey: itemKey || undefined,
-            errorMessage: !cfg.enabled
-              ? 'Notifikasi WhatsApp Fonnte sedang dinonaktifkan.'
-              : !resolved.token
-              ? 'API Token Fonnte belum diisi.'
-              : `Event ${eventKey} dinonaktifkan.`,
-            messagePreview: renderedMessage.slice(0, 120)
-          });
-          continue;
-        }
-
-        if (!isValidWhatsAppNumber(normalizedPhone)) {
-          appendFonnteLog({
-            id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
-            timestamp: new Date().toISOString(),
-            event: eventKey,
-            permohonanId,
-            nomorSurat,
-            recipientId,
-            recipientName,
-            recipientRole,
-            targetPhoneMasked: '-',
-            status: 'skipped_missing_phone',
-            idempotencyKey: itemKey || undefined,
-            errorMessage: 'Nomor HP / WhatsApp penerima kosong atau tidak valid.',
-            messagePreview: renderedMessage.slice(0, 120)
-          });
-          continue;
-        }
-
-        const sendRes = await sendViaFonnteGateway({
-          endpoint: cfg.endpoint,
-          token: resolved.token,
-          target: normalizedPhone,
-          message: renderedMessage,
-          countryCode: cfg.countryCode,
-          delay: cfg.delay
-        });
-
-        if (itemKey && sendRes.ok) {
-          usedKeys.add(itemKey);
-        }
-
+      for (const diag of authoritative.diagnostics) {
         appendFonnteLog({
-          id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+          id: 'WALOG-DIAG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
           timestamp: new Date().toISOString(),
           event: eventKey,
+          stage,
+          requestId: requestScopeId,
           permohonanId,
           nomorSurat,
+          tanggalCuti: tanggalCutiFormatted !== '-' ? tanggalCutiFormatted : undefined,
+          recipientName: diag.satkerId ? `${diag.recipientRole} (${diag.satkerId})` : diag.recipientRole,
+          recipientRole: diag.recipientRole,
+          hrScope: diag.hrScope,
+          satkerId: diag.satkerId,
+          targetPhoneMasked: '-',
+          status: 'skipped_policy_blocked',
+          idempotencyKey: `${requestScopeId}:${stage}:${diag.recipientRole}:UNRESOLVED_${diag.satkerId || diag.hrScope || 'SCOPE'}`,
+          appLinkAttached: false,
+          skipReason: diag.reason,
+          errorMessage: diag.reason
+        });
+      }
+
+      for (const blocked of authoritative.blockedRecipients) {
+        const bNorm = normalizeWhatsAppNumber(blocked.rawPhone || '');
+        appendFonnteLog({
+          id: 'WALOG-BLK-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+          timestamp: new Date().toISOString(),
+          event: eventKey,
+          stage,
+          requestId: requestScopeId,
+          permohonanId,
+          nomorSurat,
+          tanggalCuti: tanggalCutiFormatted !== '-' ? tanggalCutiFormatted : undefined,
+          recipientId: blocked.id,
+          recipientName: blocked.nama,
+          recipientRole: blocked.recipientRole,
+          hrScope: blocked.hrScope,
+          satkerId: blocked.satkerId,
+          targetPhoneNormalized: bNorm || undefined,
+          targetPhoneMasked: maskPhoneForLog(bNorm || blocked.rawPhone),
+          status: 'skipped_policy_blocked',
+          idempotencyKey: `${requestScopeId}:${stage}:${blocked.recipientRole}:${bNorm || blocked.id || 'BLOCKED'}`,
+          appLinkAttached: false,
+          skipReason: blocked.reason,
+          errorMessage: blocked.reason
+        });
+      }
+
+      for (const dupLog of skippedDuplicateEntries) {
+        appendFonnteLog(dupLog);
+      }
+
+      for (const item of dispatchQueue) {
+        const {
           recipientId,
           recipientName,
           recipientRole,
-          targetPhoneMasked: maskPhoneForLog(normalizedPhone),
-          status: sendRes.ok ? 'sent' : 'failed',
-          idempotencyKey: itemKey || undefined,
-          httpStatus: sendRes.status || undefined,
-          rawResponse: !sendRes.ok ? sendRes.rawResponse : undefined,
-          errorMessage: sendRes.errorMessage,
-          messagePreview: renderedMessage.slice(0, 120)
-        });
+          recipientHrScope,
+          recipientSatkerId,
+          rawPhone,
+          normalizedPhone,
+          itemKey,
+          stageRoleKey
+        } = item;
+
+        try {
+          const template = cfg.templates[eventKey] || DEFAULT_FONNTE_TEMPLATES[eventKey] || '';
+          const mergedVariables = {
+            ...variables,
+            id_pengajuan: variables.id_pengajuan || permohonanId || requestScopeId,
+            satker_id: variables.satker_id || authoritative.applicantSatkerId,
+            nama_satker: formatSatkerDisplayName(
+              String(variables.satker_id || authoritative.applicantSatkerId || ''),
+              String(variables.nama_satker || permohonanForResolution?.unitBagian || '')
+            )
+          };
+          const formatted = formatFonnteMessageForRecipient({
+            template,
+            stage,
+            recipientRole,
+            recipientName,
+            baseUrl: activeBaseUrl,
+            permohonanId,
+            variables: mergedVariables
+          });
+          const renderedMessage = formatted.message;
+
+          if (!isValidWhatsAppNumber(normalizedPhone)) {
+            const missingReason = rawPhone
+              ? `Nomor HP / WhatsApp penerima (${recipientName}, ${recipientRole}) tidak valid format Indonesia (628...): "${rawPhone}".`
+              : `Nomor HP / WhatsApp penerima (${recipientName}, ${recipientRole}) masih kosong di data pegawai.`;
+            appendFonnteLog({
+              id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+              timestamp: new Date().toISOString(),
+              event: eventKey,
+              stage,
+              requestId: requestScopeId,
+              permohonanId,
+              nomorSurat,
+              tanggalCuti: tanggalCutiFormatted !== '-' ? tanggalCutiFormatted : undefined,
+              recipientId,
+              recipientName,
+              recipientRole,
+              hrScope: recipientHrScope,
+              satkerId: recipientSatkerId,
+              targetPhoneMasked: '-',
+              status: 'skipped_missing_phone',
+              idempotencyKey: itemKey,
+              appLinkAttached: formatted.appLinkAttached,
+              skipReason: missingReason,
+              errorMessage: missingReason,
+              messagePreview: renderedMessage.slice(0, 140)
+            });
+            continue;
+          }
+
+          if (!cfg.enabled || !cfg.events[eventKey] || !resolved.token) {
+            const disabledReason = !cfg.enabled
+              ? 'Notifikasi WhatsApp Fonnte sedang dinonaktifkan.'
+              : !resolved.token
+              ? 'API Token Fonnte belum diisi.'
+              : `Event ${eventKey} dinonaktifkan.`;
+            appendFonnteLog({
+              id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+              timestamp: new Date().toISOString(),
+              event: eventKey,
+              stage,
+              requestId: requestScopeId,
+              permohonanId,
+              nomorSurat,
+              tanggalCuti: tanggalCutiFormatted !== '-' ? tanggalCutiFormatted : undefined,
+              recipientId,
+              recipientName,
+              recipientRole,
+              hrScope: recipientHrScope,
+              satkerId: recipientSatkerId,
+              targetPhoneNormalized: normalizedPhone,
+              targetPhoneMasked: maskPhoneForLog(normalizedPhone),
+              status: 'skipped_disabled',
+              idempotencyKey: itemKey,
+              appLinkAttached: formatted.appLinkAttached,
+              skipReason: disabledReason,
+              errorMessage: disabledReason,
+              messagePreview: renderedMessage.slice(0, 140)
+            });
+            continue;
+          }
+
+          // Re-verify live store immediately before calling Fonnte gateway to prevent race condition with concurrent cancellation
+          if (permohonanId && !isCancellationStage) {
+            const latestStore = readServerStore();
+            const latestDoc = (latestStore.permohonan || []).find((p: any) => p && String(p.id) === permohonanId);
+            if (latestDoc && isInactivePermohonan(latestDoc)) {
+              const raceBlockReason = `Notifikasi tahap ${stage} dibatalkan sebelum kirim karena ${permohonanId} baru saja menjadi ${getInactiveLifecycleLabel(latestDoc)}.`;
+              appendFonnteLog({
+                id: 'WALOG-BLK-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+                timestamp: new Date().toISOString(),
+                event: eventKey,
+                stage,
+                requestId: requestScopeId,
+                permohonanId,
+                nomorSurat,
+                tanggalCuti: tanggalCutiFormatted !== '-' ? tanggalCutiFormatted : undefined,
+                recipientId,
+                recipientName,
+                recipientRole,
+                hrScope: recipientHrScope,
+                satkerId: recipientSatkerId,
+                targetPhoneNormalized: normalizedPhone,
+                targetPhoneMasked: maskPhoneForLog(normalizedPhone),
+                status: 'skipped_policy_blocked',
+                idempotencyKey: itemKey,
+                appLinkAttached: false,
+                skipReason: raceBlockReason,
+                errorMessage: raceBlockReason,
+                supersededByCancellation: true
+              });
+              continue;
+            }
+          }
+
+          const sendRes = await sendViaFonnteGateway({
+            endpoint: cfg.endpoint,
+            token: resolved.token,
+            target: normalizedPhone,
+            message: renderedMessage,
+            countryCode: cfg.countryCode,
+            delay: cfg.delay
+          });
+
+          appendFonnteLog({
+            id: 'WALOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+            timestamp: new Date().toISOString(),
+            event: eventKey,
+            stage,
+            requestId: requestScopeId,
+            permohonanId,
+            nomorSurat,
+            tanggalCuti: tanggalCutiFormatted !== '-' ? tanggalCutiFormatted : undefined,
+            recipientId,
+            recipientName,
+            recipientRole,
+            hrScope: recipientHrScope,
+            satkerId: recipientSatkerId,
+            targetPhoneNormalized: normalizedPhone,
+            targetPhoneMasked: maskPhoneForLog(normalizedPhone),
+            status: sendRes.ok ? 'sent' : 'failed',
+            idempotencyKey: itemKey,
+            appLinkAttached: formatted.appLinkAttached,
+            httpStatus: sendRes.status || undefined,
+            rawResponse: !sendRes.ok ? sendRes.rawResponse : undefined,
+            errorMessage: sendRes.errorMessage,
+            messagePreview: renderedMessage.slice(0, 140)
+          });
+        } finally {
+          inFlightStageRoleKeys.delete(stageRoleKey);
+          inFlightStageRoleKeys.delete(itemKey);
+        }
       }
     })().catch((err) => {
+      for (const item of dispatchQueue) {
+        inFlightStageRoleKeys.delete(item.stageRoleKey);
+        inFlightStageRoleKeys.delete(item.itemKey);
+      }
       console.error('Background Fonnte dispatch error:', err);
     });
   });
 
-  // JSON 404 handler for unmatched API routes (prevent SPA index.html fallback on /api/*)
-  app.all('/api/*', (req, res) => {
+  // =========================================================================
+  // Verified JSON Backup & Safe Dry-Run Restore (ADMIN ONLY)
+  // =========================================================================
+
+  const readAuditLogs = (): any[] => {
+    try {
+      ensureStoreDir();
+      if (!fs.existsSync(AUDIT_LOGS_FILE)) return [];
+      const parsed = JSON.parse(fs.readFileSync(AUDIT_LOGS_FILE, 'utf-8'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const appendServerAuditLog = (entry: {
+    user: string;
+    aksi: string;
+    detail: string;
+    actorId?: string;
+    role?: string;
+    metadata?: Record<string, any>;
+  }) => {
+    const now = new Date();
+    const record = {
+      id: 'AUDIT-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      waktu: formatDateTimeWita(now),
+      waktuIso: now.toISOString(),
+      tanggalWita: formatDateWita(now),
+      user: entry.user,
+      actorId: entry.actorId || '',
+      role: entry.role || 'ADMIN',
+      aksi: entry.aksi,
+      detail: entry.detail,
+      ...(entry.metadata ? { metadata: entry.metadata } : {})
+    };
+    const current = readAuditLogs();
+    const updated = [record, ...current].slice(0, 500);
+    writeAtomicJsonFile(AUDIT_LOGS_FILE, updated);
+    return record;
+  };
+
+  const resolveAdminActor = (req: express.Request, pegawaiList: any[]) => {
+    const actorId = String(req.headers['x-user-id'] || '').trim();
+    const matched = actorId
+      ? pegawaiList.find(p => p && String(p.id) === actorId)
+      : undefined;
+    return {
+      id: actorId || matched?.id || 'ADMIN',
+      nama: matched?.nama || 'Administrator Sistem',
+      role: 'ADMIN'
+    };
+  };
+
+  const ensureBackupDir = () => {
+    ensureStoreDir();
+    if (!fs.existsSync(BACKUP_DIR)) {
+      fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    }
+  };
+
+  const resolveBackupSnapshotPath = (filename: string): string | null => {
+    if (!/^[a-zA-Z0-9._-]+\.json$/.test(filename)) return null;
+    ensureBackupDir();
+    const resolved = path.resolve(BACKUP_DIR, filename);
+    if (!resolved.startsWith(BACKUP_DIR + path.sep)) return null;
+    return resolved;
+  };
+
+  const buildCurrentVerifiedBackup = async (req: express.Request) => {
+    const store = readServerStore();
+    const mysqlState = await tryReadMysqlPermohonan();
+    const mergedPermohonan = mysqlState.connected
+      ? mergePermohonanCollections(store.permohonan, mysqlState.rows)
+      : store.permohonan;
+    const sysCfg = readSystemConfig();
+    const fonnteCfg = readFonnteConfig();
+    const resolvedToken = resolveEffectiveFonnteToken(fonnteCfg).token;
+    const fonnteLogs = readFonnteLogs();
+    const auditLogs = readAuditLogs();
+    const actor = resolveAdminActor(req, store.pegawai);
+
+    const rawSecrets: string[] = [];
+    if (resolvedToken) rawSecrets.push(resolvedToken);
+    if (process.env.DB_PASSWORD) rawSecrets.push(process.env.DB_PASSWORD);
+    if (process.env.MYSQL_PASSWORD) rawSecrets.push(process.env.MYSQL_PASSWORD);
+
+    return {
+      actor,
+      store,
+      sysCfg,
+      fonnteCfg,
+      pkg: buildVerifiedBackupPackage({
+        permohonan: mergedPermohonan,
+        pegawai: store.pegawai,
+        instansiConfig: sysCfg.instansiConfig,
+        numberingConfig: sysCfg.numberingConfig,
+        plhDelegations: sysCfg.plhDelegations,
+        fonntePublicConfig: toPublicFonnteConfig(fonnteCfg),
+        fonnteLogs,
+        auditTrail: auditLogs,
+        exportedBy: actor,
+        rawSecretsToScrub: rawSecrets
+      })
+    };
+  };
+
+  const savePreRestoreSnapshot = async (req: express.Request, reason: string) => {
+    ensureBackupDir();
+    const { pkg } = await buildCurrentVerifiedBackup(req);
+    const now = new Date();
+    const datePart = formatDateWita(now);
+    const timePart = formatDateTimeWita(now)
+      .replace(/[^\d]/g, '')
+      .slice(8, 12) || String(now.getTime()).slice(-4);
+    const filename = `pre-restore-${datePart}-${timePart}-${now.getTime()}.json`;
+    const targetPath = resolveBackupSnapshotPath(filename);
+    if (!targetPath) {
+      throw new Error('Gagal membuat path snapshot pra-restore yang valid.');
+    }
+    const snapshotWrapper = {
+      ...pkg,
+      snapshotMeta: {
+        reason,
+        createdAtIso: now.toISOString(),
+        createdAtWita: formatDateWita(now),
+        createdAtDisplayWita: formatDateTimeWita(now)
+      }
+    };
+    writeAtomicJsonFile(targetPath, snapshotWrapper);
+
+    // Prune older snapshots beyond 20 files
+    try {
+      const files = fs
+        .readdirSync(BACKUP_DIR)
+        .filter(f => f.startsWith('pre-restore-') && f.endsWith('.json'))
+        .map(f => {
+          const p = resolveBackupSnapshotPath(f);
+          const stat = p && fs.existsSync(p) ? fs.statSync(p) : null;
+          return { name: f, path: p, mtime: stat ? stat.mtimeMs : 0 };
+        })
+        .sort((a, b) => b.mtime - a.mtime);
+
+      for (const old of files.slice(20)) {
+        if (old.path && old.path.startsWith(BACKUP_DIR + path.sep)) {
+          fs.unlinkSync(old.path);
+        }
+      }
+    } catch (pruneErr) {
+      console.warn('Snapshot pruning warning:', pruneErr);
+    }
+
+    return { filename, pkg };
+  };
+
+  app.use('/api/backup', (_req, res, next) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    next();
+  });
+
+  app.post('/api/backup/sync-state', (req, res) => {
+    if (!requireAdminRole(req, res, 'sinkronisasi snapshot data sistem')) return;
+    const body = req.body || {};
+    try {
+      const nowIso = new Date().toISOString();
+      const store = readServerStore();
+      const sysCfg = readSystemConfig();
+
+      const nextPegawai = Array.isArray(body.pegawai)
+        ? mergePegawaiLists(store.pegawai || [], body.pegawai)
+        : store.pegawai;
+      const nextPermohonan = Array.isArray(body.permohonan)
+        ? mergePermohonanCollections(store.permohonan || [], body.permohonan)
+        : store.permohonan;
+
+      writeServerStore({
+        version: 1,
+        updatedAt: nowIso,
+        permohonan: nextPermohonan,
+        pegawai: nextPegawai
+      });
+
+      const nextSysCfg: ServerSystemConfig = {
+        instansiConfig: body.instansiConfig && typeof body.instansiConfig === 'object'
+          ? body.instansiConfig
+          : sysCfg.instansiConfig,
+        numberingConfig: body.numberingConfig && typeof body.numberingConfig === 'object'
+          ? body.numberingConfig
+          : sysCfg.numberingConfig,
+        plhDelegations: Array.isArray(body.plhDelegations)
+          ? body.plhDelegations
+          : sysCfg.plhDelegations,
+        updatedAt: nowIso
+      };
+      writeSystemConfig(nextSysCfg);
+
+      if (Array.isArray(body.activityLogs) && body.activityLogs.length > 0) {
+        const existingAudit = readAuditLogs();
+        const mergedAudit = mergeAuditTrails(existingAudit, body.activityLogs).slice(0, 500);
+        writeAtomicJsonFile(AUDIT_LOGS_FILE, mergedAudit);
+      }
+
+      return res.json({
+        success: true,
+        updatedAt: nowIso,
+        counts: {
+          permohonan: nextPermohonan.length,
+          pegawai: nextPegawai.length,
+          plhDelegations: nextSysCfg.plhDelegations.length
+        }
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal menyinkronkan snapshot ke server: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  app.get('/api/backup/export', async (req, res) => {
+    if (!requireAdminRole(req, res, 'ekspor paket backup JSON terverifikasi')) return;
+    try {
+      const { actor, pkg } = await buildCurrentVerifiedBackup(req);
+      const filename = `losari-backup-${pkg.metadata.exportedAtWita}.json`;
+
+      appendServerAuditLog({
+        user: actor.nama,
+        actorId: actor.id,
+        role: actor.role,
+        aksi: 'Ekspor Backup JSON Terverifikasi',
+        detail: `Mengekspor paket backup (${pkg.metadata.counts.permohonan} permohonan, ${pkg.metadata.counts.saldoCuti} saldo cuti, ${pkg.metadata.counts.fonnteLogs} log Fonnte) • Checksum ${pkg.metadata.checksum.slice(0, 12)}...`,
+        metadata: {
+          filename,
+          exportedAtWita: pkg.metadata.exportedAtWita,
+          checksum: pkg.metadata.checksum,
+          counts: pkg.metadata.counts
+        }
+      });
+
+      if (req.query.raw === '1' || req.query.download === '1') {
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.json(pkg);
+      }
+
+      return res.json({
+        success: true,
+        filename,
+        backup: pkg
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal membuat paket backup terverifikasi: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  app.post('/api/backup/validate', async (req, res) => {
+    if (!requireAdminRole(req, res, 'validasi / dry-run restore backup')) return;
+    try {
+      const { pkg: currentPkg } = await buildCurrentVerifiedBackup(req);
+      const result = validateBackupPackage(req.body, currentPkg.metadata.counts);
+      return res.status(result.valid ? 200 : 400).json(result);
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        valid: false,
+        schemaValid: false,
+        checksumValid: false,
+        secretHygieneValid: false,
+        errors: ['Gagal menjalankan validasi dry-run: ' + (err?.message || 'Error internal')],
+        warnings: [],
+        message: 'Gagal menjalankan validasi dry-run backup.'
+      });
+    }
+  });
+
+  app.post('/api/backup/restore', async (req, res) => {
+    if (!requireAdminRole(req, res, 'restore database dari backup JSON')) return;
+    try {
+      const confirmOverwrite = req.body?.confirmOverwrite === true;
+      if (!confirmOverwrite) {
+        return res.status(400).json({
+          success: false,
+          message: 'Konfirmasi restore (confirmOverwrite: true) wajib disertakan setelah pratinjau dry-run.'
+        });
+      }
+
+      const rawPackageInput = req.body?.backup || req.body;
+      const { actor, pkg: currentPkg } = await buildCurrentVerifiedBackup(req);
+      const validation = validateBackupPackage(rawPackageInput, currentPkg.metadata.counts);
+
+      if (!validation.valid) {
+        return res.status(400).json({
+          success: false,
+          validation,
+          message: validation.message
+        });
+      }
+
+      const incomingPkg = extractBackupObject(rawPackageInput);
+      const incomingData = incomingPkg.data;
+
+      // 1. Create automatic pre-restore snapshot on server before overwriting anything
+      const preRestoreSnapshot = await savePreRestoreSnapshot(
+        req,
+        `Pra-restore otomatis sebelum memulihkan backup tanggal ${incomingPkg.metadata.exportedAtWita}`
+      );
+
+      // 2. Restore pegawai + saldoCuti safely while preserving existing server passwords
+      const currentStore = readServerStore();
+      const existingPwdById = new Map<string, string>();
+      for (const p of currentStore.pegawai || []) {
+        if (p?.id && typeof p.password === 'string' && p.password) {
+          existingPwdById.set(String(p.id), p.password);
+        }
+      }
+
+      const saldoByPegawaiId = new Map<string, any>();
+      for (const s of incomingData.saldoCuti || []) {
+        if (s?.pegawaiId && s.kuotaCuti) {
+          saldoByPegawaiId.set(String(s.pegawaiId), s);
+        }
+      }
+
+      const incomingPegawaiBase = Array.isArray(incomingData.pegawai) && incomingData.pegawai.length > 0
+        ? incomingData.pegawai
+        : (currentStore.pegawai || []);
+
+      const pegawaiMap = new Map<string, any>();
+      for (const rawP of incomingPegawaiBase) {
+        if (!rawP || !rawP.id) continue;
+        const cleanP = sanitizePegawaiForBackup(rawP);
+        const saldoRec = saldoByPegawaiId.get(String(cleanP.id));
+        const restoredKuota = saldoRec?.kuotaCuti || cleanP.kuotaCuti;
+        const existingPwd = existingPwdById.get(String(cleanP.id));
+        pegawaiMap.set(String(cleanP.id), {
+          ...cleanP,
+          kuotaCuti: restoredKuota,
+          ...(existingPwd ? { password: existingPwd } : {})
+        });
+      }
+
+      // If saldoCuti contains records for pegawai missing from pegawai array, merge into existing
+      for (const [pid, saldoRec] of saldoByPegawaiId.entries()) {
+        if (!pegawaiMap.has(pid)) {
+          const fallbackExisting = (currentStore.pegawai || []).find((p: any) => String(p?.id) === pid);
+          if (fallbackExisting) {
+            pegawaiMap.set(pid, { ...fallbackExisting, kuotaCuti: saldoRec.kuotaCuti });
+          }
+        }
+      }
+
+      const restoredPegawai = Array.from(pegawaiMap.values());
+      const restoredPermohonan = Array.isArray(incomingData.permohonan) ? incomingData.permohonan : [];
+      const nowIso = new Date().toISOString();
+
+      writeServerStore({
+        version: 1,
+        updatedAt: nowIso,
+        permohonan: restoredPermohonan,
+        pegawai: restoredPegawai
+      });
+
+      // 3. Restore non-secret system config (instansi, numbering, plhDelegations)
+      const incomingCfg = incomingData.konfigurasi || {};
+      const currentSysCfg = readSystemConfig();
+      const restoredSysCfg: ServerSystemConfig = {
+        instansiConfig: incomingCfg.instansiConfig && typeof incomingCfg.instansiConfig === 'object'
+          ? incomingCfg.instansiConfig
+          : currentSysCfg.instansiConfig,
+        numberingConfig: incomingCfg.numberingConfig && typeof incomingCfg.numberingConfig === 'object'
+          ? incomingCfg.numberingConfig
+          : currentSysCfg.numberingConfig,
+        plhDelegations: Array.isArray(incomingCfg.plhDelegations)
+          ? incomingCfg.plhDelegations
+          : currentSysCfg.plhDelegations,
+        updatedAt: nowIso
+      };
+      writeSystemConfig(restoredSysCfg);
+
+      // 4. Restore non-secret Fonnte settings ONLY (never overwrite server apiToken!)
+      const currentFonnte = readFonnteConfig();
+      const incomingFonnte = incomingCfg.fonnteConfig || {};
+      const safeEndpoint = typeof incomingFonnte.endpoint === 'string' && isSafeWebhookUrl(incomingFonnte.endpoint)
+        ? incomingFonnte.endpoint.trim()
+        : currentFonnte.endpoint;
+
+      const updatedFonnte: FonnteStoredConfig = {
+        enabled: typeof incomingFonnte.enabled === 'boolean' ? incomingFonnte.enabled : currentFonnte.enabled,
+        apiToken: currentFonnte.apiToken,
+        endpoint: safeEndpoint,
+        countryCode: typeof incomingFonnte.countryCode === 'string' && incomingFonnte.countryCode.trim()
+          ? incomingFonnte.countryCode.replace(/[^\d]/g, '') || currentFonnte.countryCode
+          : currentFonnte.countryCode,
+        delay: incomingFonnte.delay !== undefined
+          ? String(Math.min(60, Math.max(0, Number(incomingFonnte.delay) || 0)))
+          : currentFonnte.delay,
+        events: { ...DEFAULT_FONNTE_EVENTS, ...(incomingFonnte.events || currentFonnte.events) },
+        templates: { ...DEFAULT_FONNTE_TEMPLATES, ...(incomingFonnte.templates || currentFonnte.templates) },
+        updatedAt: nowIso
+      };
+      writeAtomicJsonFile(FONNTE_CONFIG_FILE, updatedFonnte);
+
+      // 5. Restore Fonnte logs
+      const restoredFonnteLogs = Array.isArray(incomingData.fonnteLogs)
+        ? incomingData.fonnteLogs.map(enrichFonnteLogEntry).slice(0, 200)
+        : readFonnteLogs();
+      writeAtomicJsonFile(FONNTE_LOGS_FILE, restoredFonnteLogs);
+
+      // 6. Preserve & merge existing audit trail + record the restore event
+      const existingAudit = readAuditLogs();
+      const incomingAudit = Array.isArray(incomingData.auditTrail) ? incomingData.auditTrail : [];
+      const mergedAudit = mergeAuditTrails(existingAudit, incomingAudit).slice(0, 500);
+      writeAtomicJsonFile(AUDIT_LOGS_FILE, mergedAudit);
+
+      const auditEntry = appendServerAuditLog({
+        user: actor.nama,
+        actorId: actor.id,
+        role: actor.role,
+        aksi: 'Restore Backup JSON Terverifikasi',
+        detail:
+          `Memulihkan data dari paket backup tanggal ${incomingPkg.metadata.exportedAtWita} ` +
+          `(checksum ${String(incomingPkg.metadata.checksum).slice(0, 12)}...). ` +
+          `Backup otomatis pra-restore: ${preRestoreSnapshot.filename}. ` +
+          `Record dipulihkan: ${restoredPermohonan.length} permohonan, ${restoredPegawai.length} pegawai/saldo cuti, ${restoredFonnteLogs.length} log Fonnte.`,
+        metadata: {
+          sourceExportedAtWita: incomingPkg.metadata.exportedAtWita,
+          sourceChecksum: incomingPkg.metadata.checksum,
+          preRestoreBackupFile: preRestoreSnapshot.filename,
+          restoredCounts: {
+            permohonan: restoredPermohonan.length,
+            saldoCuti: (incomingData.saldoCuti || []).length,
+            pegawai: restoredPegawai.length,
+            plhDelegations: restoredSysCfg.plhDelegations.length,
+            fonnteLogs: restoredFonnteLogs.length
+          }
+        }
+      });
+
+      return res.json({
+        success: true,
+        message: `Restore aman berhasil! Backup otomatis pra-restore (${preRestoreSnapshot.filename}) telah dibuat di server.`,
+        preRestoreBackupFile: preRestoreSnapshot.filename,
+        restoredCounts: {
+          permohonan: restoredPermohonan.length,
+          saldoCuti: (incomingData.saldoCuti || []).length,
+          pegawai: restoredPegawai.length,
+          plhDelegations: restoredSysCfg.plhDelegations.length,
+          fonnteLogs: restoredFonnteLogs.length
+        },
+        restoredData: {
+          permohonan: restoredPermohonan,
+          pegawai: restoredPegawai,
+          instansiConfig: restoredSysCfg.instansiConfig,
+          numberingConfig: restoredSysCfg.numberingConfig,
+          plhDelegations: restoredSysCfg.plhDelegations
+        },
+        auditEntry
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal memulihkan data dari backup JSON: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  app.get('/api/backup/snapshots', (req, res) => {
+    if (!requireAdminRole(req, res, 'riwayat snapshot pra-restore & audit trail')) return;
+    try {
+      ensureBackupDir();
+      const files = fs
+        .readdirSync(BACKUP_DIR)
+        .filter(f => /^[a-zA-Z0-9._-]+\.json$/.test(f))
+        .map(f => {
+          const fullPath = resolveBackupSnapshotPath(f);
+          if (!fullPath || !fs.existsSync(fullPath)) return null;
+          const stat = fs.statSync(fullPath);
+          let parsed: any = null;
+          try {
+            parsed = JSON.parse(fs.readFileSync(fullPath, 'utf-8'));
+          } catch {
+            parsed = null;
+          }
+          const createdIso = parsed?.snapshotMeta?.createdAtIso || stat.mtime.toISOString();
+          return {
+            filename: f,
+            createdAtIso: createdIso,
+            createdAtWita: parsed?.snapshotMeta?.createdAtWita || formatDateWita(createdIso),
+            createdAtDisplayWita: parsed?.snapshotMeta?.createdAtDisplayWita || formatDateTimeWita(createdIso),
+            sizeBytes: stat.size,
+            reason: parsed?.snapshotMeta?.reason || 'Snapshot pra-restore otomatis',
+            counts: parsed?.metadata?.counts || undefined
+          };
+        })
+        .filter(Boolean)
+        .sort((a: any, b: any) => Date.parse(b.createdAtIso) - Date.parse(a.createdAtIso));
+
+      return res.json({
+        success: true,
+        snapshots: files,
+        auditLogs: readAuditLogs().slice(0, 50)
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal memuat daftar snapshot pra-restore: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  app.get('/api/backup/snapshots/:filename', (req, res) => {
+    if (!requireAdminRole(req, res, 'unduh file snapshot pra-restore')) return;
+    const rawName = String(req.params.filename || '').trim();
+    const targetPath = resolveBackupSnapshotPath(rawName);
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      return res.status(404).json({
+        success: false,
+        message: 'File snapshot pra-restore tidak ditemukan atau nama file tidak valid.'
+      });
+    }
+    try {
+      const content = fs.readFileSync(targetPath, 'utf-8');
+      const parsed = JSON.parse(content);
+      res.setHeader('Content-Disposition', `attachment; filename="${rawName}"`);
+      return res.json(parsed);
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: 'Gagal membaca file snapshot pra-restore: ' + (err?.message || 'Error internal')
+      });
+    }
+  });
+
+  // JSON 404 handler for unmatched API routes (prevent SPA index.html fallback on /api or /api/*)
+  app.use('/api', (req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
     res.status(404).json({
       success: false,
-      message: `Endpoint API tidak ditemukan: ${req.method} ${req.path}`
+      message: `Endpoint API tidak ditemukan: ${req.method} ${req.originalUrl || req.path}`
     });
+  });
+
+  // JSON error handler for API errors (PayloadTooLargeError -> 413, malformed JSON -> 400, internal -> 500)
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const isTooLarge =
+      err?.type === 'entity.too.large' ||
+      err?.name === 'PayloadTooLargeError' ||
+      err?.status === 413 ||
+      err?.statusCode === 413;
+
+    if (req.path === '/api' || req.path.startsWith('/api/') || isTooLarge) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      if (isTooLarge) {
+        return res.status(413).json({
+          success: false,
+          message: 'Ukuran payload melebihi batas maksimum server (50 MB). Kompres lampiran/gambar lalu coba kembali.'
+        });
+      }
+      const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600
+        ? err.status
+        : 500;
+      return res.status(status).json({
+        success: false,
+        message: status === 400
+          ? 'Format request JSON tidak valid.'
+          : ('Kesalahan internal server API: ' + (err?.message || 'Error tidak diketahui.'))
+      });
+    }
+    return next(err);
   });
 
   // Vite middleware for development
@@ -1858,15 +3408,25 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    const cwdDist = path.join(process.cwd(), 'dist');
+    const distPath = fs.existsSync(path.join(cwdDist, 'index.html'))
+      ? cwdDist
+      : path.resolve(__dirname);
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
+      if (req.path === '/api' || req.path.startsWith('/api/')) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        return res.status(404).json({
+          success: false,
+          message: `Endpoint API tidak ditemukan: ${req.method} ${req.originalUrl || req.path}`
+        });
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server E-Cuti running on http://0.0.0.0:${PORT}`);
+    console.log(`Server LOSARI DILMILTI V MAKASSAR running on http://0.0.0.0:${PORT}`);
   });
 }
 

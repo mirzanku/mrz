@@ -30,18 +30,29 @@ import {
 import { generateNomorSurat } from '../utils/numbering';
 import {
   isHrRole,
+  isHrAuthorizedForPermohonan,
   isKadilmiltiRole,
   isApprovedFinal,
   isPendingStatus,
   isQuotaCurrentlyDeducted,
-  hasActiveCancellationRequest
+  hasActiveCancellationRequest,
+  resolveApplicantScope
 } from '../utils/approvalUtils';
 import {
   allocateFifoDeduction,
+  computeAnnualLeaveBalance,
   rollbackFifoDeduction,
   formatFifoDeductionText,
   normalizeKuotaCutiForSave
 } from '../utils/leaveBalanceUtils';
+import {
+  buildCancelledByMetadata,
+  buildStructuredAuditEntry,
+  formatWitaAuditTimestamp,
+  isInactivePermohonan,
+  validateCancellationTransition,
+  validateForwardWorkflowTransition
+} from '../utils/cancellationStateMachine';
 import {
   DbSyncConfig,
   DbConnectionStatus,
@@ -55,6 +66,7 @@ import {
   deletePegawaiFromMySQL,
   savePermohonanToServer,
   updatePermohonanOnServer,
+  cancelPermohonanOnServer,
   fetchPermohonanFromServer,
   savePegawaiToServer,
   fetchPegawaiFromServer,
@@ -70,7 +82,9 @@ import {
   dispatchTieredNotification
 } from '../services/notificationService';
 import { triggerFonnteDispatch } from '../services/fonnteService';
-import { normalizeWhatsAppNumber } from '../utils/phoneUtils';
+import { buildStageRecipients, resolveScopedRelationsForPermohonan } from '../utils/fonnteRouting';
+import { isValidWhatsAppNumber, normalizeWhatsAppNumber } from '../utils/phoneUtils';
+import { clearPendingLoginRedirect } from '../utils/deepLink';
 
 interface AppContextType {
   currentUser: Pegawai;
@@ -89,6 +103,13 @@ interface AppContextType {
   updateInstansiConfig: (data: Partial<InstansiConfig>) => void;
   backupDatabase: () => void;
   restoreDatabase: (jsonString: string) => { success: boolean; message: string };
+  applyServerBackupRestore: (restoredData: {
+    permohonan?: PermohonanCuti[];
+    pegawai?: Pegawai[];
+    instansiConfig?: Partial<InstansiConfig>;
+    numberingConfig?: Partial<NumberingFormatConfig>;
+    plhDelegations?: PlhDelegation[];
+  }, auditEntry?: LogAktivitas) => void;
   activeToast: NotificationItem | null;
   setActiveToast: (toast: NotificationItem | null) => void;
   
@@ -131,6 +152,7 @@ interface AppContextType {
   hrAdminCancelOrCorrect: (permohonanId: string, alasan: string, mode: 'BATALKAN' | 'KOREKSI_CATATAN') => { success: boolean; message: string };
   atasanRecommendCancellation: (permohonanId: string, alasan: string) => { success: boolean; message: string };
   kadilmiltiRevokePermohonan: (permohonanId: string, hasil: 'DIBATALKAN' | 'DITANGGUHKAN', alasan: string) => { success: boolean; message: string };
+  voidOrArchivePermohonan: (permohonanId: string, target: 'VOID' | 'ARCHIVED', alasan: string) => { success: boolean; message: string };
   
   // Notifications
   notificationConfig: NotificationChannelConfig;
@@ -183,6 +205,8 @@ const ensureDefaultCredentials = (list: Pegawai[]): Pegawai[] => {
       noHp: raw.noHp || raw.no_hp || '',
       atasanLangsungId: raw.atasanLangsungId || raw.atasan_langsung_id || '',
       role: raw.role || 'STAF',
+      satkerId: raw.satkerId || raw.satker_id || undefined,
+      hrScope: raw.hrScope || raw.hr_scope || undefined,
       ttdDigitalUrl: raw.ttdDigitalUrl || raw.ttd_digital_url || null,
       stempelDigitalUrl: raw.stempelDigitalUrl || raw.stempel_digital_url || null,
       kuotaCuti: raw.kuotaCuti && typeof raw.kuotaCuti.tahunIni === 'number' 
@@ -554,9 +578,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logout = () => {
     setIsLoggedIn(false);
+    clearPendingLoginRedirect();
     try {
       localStorage.removeItem('dilmilti_logged_in');
       localStorage.removeItem('dilmilti_current_user_id');
+      if (
+        typeof window !== 'undefined' &&
+        /^\/(login|verifikasi|pertimbangan|keputusan|persetujuan)(\/|$)/i.test(window.location.pathname)
+      ) {
+        window.history.replaceState(null, '', '/');
+      }
     } catch (e) {
       console.error('Failed to remove localStorage:', e);
     }
@@ -849,25 +880,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [syncPermohonanFromServer]);
 
-  // Migration/Reset Effect for Clean State requested by User
-  useEffect(() => {
-    const isResetDone = localStorage.getItem('dilmilti_reset_fresh_v3');
-    if (!isResetDone) {
-      localStorage.removeItem('dilmilti_permohonan');
-      localStorage.removeItem('dilmilti_notifikasi');
-      localStorage.removeItem('dilmilti_numbering_config');
-      localStorage.removeItem('dilmilti_pegawai');
-      localStorage.setItem('dilmilti_reset_fresh_v3', 'true');
-
-      const defaultPeg = ensureDefaultCredentials(INITIAL_PEGAWAI);
-      setPegawaiList(defaultPeg);
-      setPermohonanList([]);
-      setNotifications([]);
-      setNumberingConfig(INITIAL_NUMBERING_CONFIG);
-    }
-  }, []);
-
-  // Sync to LocalStorage
+  // Sync to LocalStorage (tanpa auto-reset atau overwrite data saat start)
   useEffect(() => {
     localStorage.setItem('dilmilti_pegawai', JSON.stringify(pegawaiList));
   }, [pegawaiList]);
@@ -1044,6 +1057,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const applyServerBackupRestore = useCallback((
+    restoredData: {
+      permohonan?: PermohonanCuti[];
+      pegawai?: Pegawai[];
+      instansiConfig?: Partial<InstansiConfig>;
+      numberingConfig?: Partial<NumberingFormatConfig>;
+      plhDelegations?: PlhDelegation[];
+    },
+    auditEntry?: LogAktivitas
+  ) => {
+    if (Array.isArray(restoredData.pegawai) && restoredData.pegawai.length > 0) {
+      setPegawaiList(prev => {
+        const prevMap = new Map<string, Pegawai>(prev.map(p => [p.id, p]));
+        const merged = restoredData.pegawai!.map(rp => {
+          const existing = prevMap.get(rp.id);
+          return {
+            ...rp,
+            password: rp.password || existing?.password || 'password123'
+          } as Pegawai;
+        });
+        return ensureDefaultCredentials(merged);
+      });
+    }
+    if (Array.isArray(restoredData.permohonan)) {
+      setPermohonanList(restoredData.permohonan);
+    }
+    if (restoredData.instansiConfig && Object.keys(restoredData.instansiConfig).length > 0) {
+      setInstansiConfig(prev => ({ ...prev, ...restoredData.instansiConfig }));
+    }
+    if (restoredData.numberingConfig && Object.keys(restoredData.numberingConfig).length > 0) {
+      setNumberingConfig(prev => ({ ...prev, ...restoredData.numberingConfig }));
+    }
+    if (Array.isArray(restoredData.plhDelegations)) {
+      setPlhDelegations(restoredData.plhDelegations);
+    }
+    if (auditEntry) {
+      setActivityLogs(prev => [auditEntry, ...prev]);
+    } else {
+      addLog('Restore Backup JSON Terverifikasi', 'Berhasil memulihkan data terverifikasi dari paket backup JSON.');
+    }
+  }, []);
+
   // Checkers for Plh Authority on Current User
   const isCurrentUserPlhKadilmilti = plhDelegations.some(d => d.aktif && d.jabatanTarget === 'KADILMILTI' && d.plhPegawaiId === currentUser.id);
   const isCurrentUserPlhWakadilmilti = plhDelegations.some(d => d.aktif && d.jabatanTarget === 'WAKADILMILTI' && d.plhPegawaiId === currentUser.id);
@@ -1060,13 +1115,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       syncPlhDelegationToMySQL(newDelegation).catch(() => {});
     }
 
-    // Send Realtime Notification
+    // Send Realtime Notification (in-app)
     sendNotification(
       data.plhPegawaiId,
       `Penunjukan Sebagai Plh ${data.jabatanTarget}`,
       `Anda resmi ditunjuk sebagai Pelaksana Harian (Plh) ${data.jabatanTarget} (${data.pejabatDefinitifNama}) untuk periode ${data.tanggalMulai} s/d ${data.tanggalSelesai}.`,
       'WARNING'
     );
+
+    // Explicit PLH delegation WhatsApp dispatch (separated from leave submission SUBMITTED stage)
+    const official = pegawaiList.find(p => p.id === data.pejabatDefinitifId);
+    const plhOfficer = pegawaiList.find(p => p.id === data.plhPegawaiId);
+    if (plhOfficer) {
+      const appScope = official
+        ? resolveApplicantScope(
+            {
+              pegawaiId: official.id,
+              unitBagian: official.unitBagian,
+              satkerId: official.satkerId
+            } as PermohonanCuti,
+            official
+          )
+        : { scope: 'DILMILTI_V' as const, satkerId: 'DILMILTI_V', escalatedToDilmilti: false };
+      const startMs = Date.parse(data.tanggalMulai);
+      const endMs = Date.parse(data.tanggalSelesai);
+      const dayCount =
+        !Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs
+          ? Math.round((endMs - startMs) / (1000 * 60 * 60 * 24)) + 1
+          : 1;
+      const syntheticDelegationPermohonan: PermohonanCuti = {
+        id: newId,
+        nomorSurat: `PLH-${newId}`,
+        pegawaiId: data.pejabatDefinitifId,
+        namaPegawai: data.pejabatDefinitifNama,
+        nipNrp: official?.nipNrp || '-',
+        pangkatGolongan: official?.pangkatGolongan || '-',
+        jabatan: data.pejabatDefinitifJabatan,
+        unitBagian: official?.unitBagian || 'Pimpinan',
+        satkerId: appScope.satkerId,
+        scope: appScope.scope,
+        escalatedToDilmilti: appScope.escalatedToDilmilti,
+        jenisCuti: 'CUTI_TAHUNAN',
+        alasanCuti: data.alasanPenunjukan,
+        tanggalMulai: data.tanggalMulai,
+        tanggalSelesai: data.tanggalSelesai,
+        jumlahHari: dayCount,
+        alamatSelamaCuti: '-',
+        noHpSelamaCuti: official?.noHp || '',
+        status: 'MENUNGGU_KADILMILTI',
+        tanggalPengajuan: new Date().toISOString().slice(0, 10),
+        plhPegawaiId: plhOfficer.id,
+        plhNama: plhOfficer.nama,
+        plhNipNrp: plhOfficer.nipNrp,
+        plhJabatan: plhOfficer.jabatan
+      };
+      triggerFonnteDispatch({
+        event: 'KONFIRMASI_PLH',
+        stage: 'PLH_ASSIGNED',
+        explicitPlhAction: true,
+        permohonan: syntheticDelegationPermohonan,
+        recipients: [
+          {
+            id: plhOfficer.id,
+            nama: plhOfficer.nama,
+            role: plhOfficer.role,
+            recipientRole: 'PLH',
+            noHp: plhOfficer.noHp,
+            hrScope: plhOfficer.hrScope,
+            satkerId: plhOfficer.satkerId
+          }
+        ],
+        applicantScope: appScope.scope,
+        applicantSatkerId: appScope.satkerId,
+        escalatedToDilmilti: appScope.escalatedToDilmilti,
+        idempotencyKey: `${newId}:PLH_ASSIGNED`,
+        statusLabel: `PENUNJUKAN PLH ${data.jabatanTarget}`,
+        pejabatNama: currentUser.nama,
+        catatan: `Penunjukan Plh ${data.jabatanTarget} (${data.pejabatDefinitifNama}): ${data.alasanPenunjukan}`
+      });
+    }
   };
 
   const updatePlhDelegation = (id: string, data: Partial<PlhDelegation>) => {
@@ -1127,7 +1254,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pesan: string,
     tipe: 'INFO' | 'SUCCESS' | 'WARNING' | 'DANGER',
     linkId?: string,
-    opts?: { event?: NotificationEventKey; targetTab?: string }
+    opts?: { event?: NotificationEventKey; targetTab?: string; inAppOnly?: boolean }
   ) => {
     const eventKey = opts?.event;
     if (eventKey && notificationConfig.events && notificationConfig.events[eventKey] === false) {
@@ -1160,7 +1287,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    const shouldDispatchExternal = Boolean(eventKey && (notificationConfig.emailEnabled || notificationConfig.whatsappEnabled));
+    const shouldDispatchExternal = Boolean(
+      !opts?.inAppOnly &&
+      eventKey &&
+      (notificationConfig.emailEnabled || notificationConfig.whatsappEnabled)
+    );
     const logId = 'DLOG-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
 
     if (eventKey) {
@@ -1269,26 +1400,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Helper: buat entri audit trail terstruktur
+  // Helper: buat entri audit trail terstruktur (zona waktu Asia/Makassar WITA)
   const createAuditEntry = (
     aksi: string,
     alasan: string,
     statusSebelum?: string,
     statusSesudah?: string,
     dampakKuota?: string
-  ): AuditTrailEntry => ({
-    id: 'AUD-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
-    waktu: new Date().toLocaleString('id-ID'),
-    olehPegawaiId: currentUser.id,
-    namaPegawai: currentUser.nama,
-    jabatan: currentUser.jabatan,
-    role: currentUser.role,
-    aksi,
-    alasan: alasan.trim(),
-    statusSebelum,
-    statusSesudah,
-    dampakKuota
-  });
+  ): AuditTrailEntry =>
+    buildStructuredAuditEntry({
+      actor: currentUser,
+      aksi,
+      alasan,
+      statusSebelum,
+      statusSesudah,
+      dampakKuota
+    });
 
   // Helper: pemotongan kuota cuti tahunan secara atomik FIFO (N-1 terlebih dahulu, lalu N) + simpan ke server
   const deductAnnualQuotaFifo = (pegawaiId: string, jumlahHari: number): RincianPotongKuota => {
@@ -1350,10 +1477,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  // Submit Permohonan Cuti Baru oleh Pegawai (WAJIB tersimpan ke server persisten terlebih dahulu)
+  // Submit Permohonan Cuti Baru oleh Pegawai (validasi lengkap sebelum membuat ID permanen CUTI-YYYY-NNN)
   const submitPermohonan = async (
     data: Omit<PermohonanCuti, 'id' | 'nomorSurat' | 'status' | 'tanggalPengajuan'>
   ): Promise<SavePermohonanResult> => {
+    const cleanReason = String(data.alasanCuti || '').trim();
+    const cleanAddress = String(data.alamatSelamaCuti || '').trim();
+    const startStr = String(data.tanggalMulai || '').trim().slice(0, 10);
+    const endStr = String(data.tanggalSelesai || '').trim().slice(0, 10);
+    const phoneStr = String(data.noHpSelamaCuti || '').trim();
+
+    if (!data.pegawaiId || !data.jenisCuti || !cleanReason || !cleanAddress) {
+      return {
+        success: false,
+        message: 'Validasi gagal: jenis cuti, alasan cuti, dan alamat selama cuti wajib diisi.'
+      };
+    }
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startStr) || !/^\d{4}-\d{2}-\d{2}$/.test(endStr) || endStr < startStr) {
+      return {
+        success: false,
+        message: 'Validasi gagal: rentang tanggal mulai dan tanggal selesai cuti tidak valid.'
+      };
+    }
+
+    if (!Number.isFinite(data.jumlahHari) || data.jumlahHari <= 0) {
+      return {
+        success: false,
+        message: 'Validasi gagal: jumlah hari kerja cuti harus minimal 1 hari kerja.'
+      };
+    }
+
+    if (phoneStr && !isValidWhatsAppNumber(phoneStr)) {
+      return {
+        success: false,
+        message: 'Validasi gagal: nomor HP / WhatsApp aktif selama cuti tidak valid (format 08... atau 628...).'
+      };
+    }
+
+    const pemohonPegawai = pegawaiList.find(p => p.id === data.pegawaiId);
+    if (data.jenisCuti === 'CUTI_TAHUNAN' && pemohonPegawai) {
+      const balance = computeAnnualLeaveBalance(pemohonPegawai.kuotaCuti);
+      const pendingDays = permohonanList
+        .filter(p => p.pegawaiId === data.pegawaiId && p.jenisCuti === 'CUTI_TAHUNAN' && isPendingStatus(p))
+        .reduce((sum, p) => sum + (p.jumlahHari || 0), 0);
+      const effectiveRemaining = Math.max(0, balance.sisaTotal - pendingDays);
+      if (data.jumlahHari > effectiveRemaining) {
+        return {
+          success: false,
+          message: `Validasi gagal: lama cuti (${data.jumlahHari} hari) melebihi sisa kuota cuti tahunan efektif (${effectiveRemaining} hari).`
+        };
+      }
+    }
+
+    const overlappingActive = permohonanList.find(p => {
+      if (p.pegawaiId !== data.pegawaiId) return false;
+      if (isInactivePermohonan(p)) return false;
+      if (p.status === 'DITOLAK' || p.status === 'DITANGGUHKAN') return false;
+      return startStr <= String(p.tanggalSelesai).slice(0, 10) && endStr >= String(p.tanggalMulai).slice(0, 10);
+    });
+    if (overlappingActive) {
+      return {
+        success: false,
+        message: `Validasi gagal: tanggal cuti bertabrakan dengan permohonan aktif ${overlappingActive.nomorSurat} (${overlappingActive.tanggalMulai} s/d ${overlappingActive.tanggalSelesai}).`
+      };
+    }
+
+    // Pembuatan ID permanen & nomor surat HANYA setelah seluruh validasi lolos
     const nextCounter = numberingConfig.counterTerakhir + 1;
     const nomorSurat = generateNomorSurat(numberingConfig, nextCounter);
     const currentYear = new Date().getFullYear();
@@ -1365,23 +1555,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const initialAudit = createAuditEntry(
       'Pengajuan Cuti Baru',
-      data.alasanCuti || 'Pengajuan cuti baru oleh pemohon',
+      cleanReason,
       'DRAFT',
       'MENUNGGU_VERIFIKASI_HR',
       data.jenisCuti === 'CUTI_TAHUNAN' ? 'Belum terpotong (menunggu keputusan final)' : 'Tidak memotong cuti tahunan'
     );
 
+    const appScope = resolveApplicantScope(data, pemohonPegawai);
+
     const newPermohonan: PermohonanCuti = {
       ...data,
+      alasanCuti: cleanReason,
+      alamatSelamaCuti: cleanAddress,
+      tanggalMulai: startStr,
+      tanggalSelesai: endStr,
+      noHpSelamaCuti: phoneStr ? normalizeWhatsAppNumber(phoneStr) : '',
       id: newId,
       nomorSurat,
       status: 'MENUNGGU_VERIFIKASI_HR',
+      lifecycleStatus: 'ACTIVE',
       tanggalPengajuan: new Date().toISOString().split('T')[0],
+      satkerId: data.satkerId || appScope.satkerId,
+      scope: data.scope || appScope.scope,
+      escalatedToDilmilti: data.escalatedToDilmilti ?? appScope.escalatedToDilmilti,
       kuotaSudahDipotong: false,
       auditTrail: [initialAudit]
     };
 
-    // CRITICAL: Must persist to server BEFORE updating state or showing success
+    // CRITICAL: Must persist to server BEFORE updating state or advancing permanent counter
     const saveResult = await savePermohonanToServer(newPermohonan);
     if (!saveResult.success) {
       return saveResult;
@@ -1394,8 +1595,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPermohonanList(prev => mergePermohonanLists(prev, [persistedRecord]));
     addLog('Pengajuan Cuti', `Permohonan baru ${persistedRecord.id} oleh ${data.namaPegawai} (tersimpan ke ${saveResult.backend || 'server'})`);
 
-    // Notify HR / Petugas Cuti
-    const hrUsers = pegawaiList.filter(p => isHrRole(p.role));
+    // Notify ONLY authorized scoped HR / Verifikator (HR Dilmilti vs HR Satker, no cross-satker broadcast)
+    const hrUsers = pegawaiList.filter(p =>
+      isHrAuthorizedForPermohonan(p, persistedRecord, pemohonPegawai)
+    );
     hrUsers.forEach(hr => {
       sendNotification(
         hr.id,
@@ -1403,7 +1606,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `Permohonan cuti baru (${persistedRecord.id}) diajukan oleh ${data.namaPegawai}. Mohon lakukan verifikasi kelengkapan berkas.`,
         'WARNING',
         persistedRecord.id,
-        { event: 'PENGAJUAN_BARU_HR', targetTab: 'persetujuan' }
+        { event: 'PENGAJUAN_BARU_HR', targetTab: 'persetujuan', inAppOnly: true }
       );
     });
 
@@ -1417,8 +1620,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       { event: 'PENGAJUAN_BARU_HR', targetTab: 'dashboard' }
     );
 
-    // Notify Designated Plh (Pelaksana Harian) if assigned
-    const plhUser = data.plhPegawaiId ? pegawaiList.find(p => p.id === data.plhPegawaiId) : undefined;
+    // Notify Designated Plh (in-app only during SUBMITTED; WA PLH_ASSIGNED only fires on explicit Plh assignment action)
     if (data.plhPegawaiId) {
       sendNotification(
         data.plhPegawaiId,
@@ -1426,41 +1628,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `Anda ditunjuk oleh ${data.namaPegawai} sebagai Pelaksana Harian (Plh) selama masa cuti ${data.tanggalMulai} s/d ${data.tanggalSelesai}.`,
         'WARNING',
         persistedRecord.id,
-        { event: 'KONFIRMASI_PLH', targetTab: 'persetujuan' }
+        { event: 'KONFIRMASI_PLH', targetTab: 'persetujuan', inAppOnly: true }
       );
     }
 
-    // Async non-blocking Fonnte WhatsApp notifications (never blocks submission)
-    const applicantForWa = pegawaiList.find(p => p.id === data.pegawaiId);
+    // Async non-blocking Fonnte WhatsApp notifications (step-by-step & scoped per request & HR scope)
+    const scopedSubmitRelations = resolveScopedRelationsForPermohonan(
+      persistedRecord,
+      pegawaiList,
+      plhDelegations
+    );
     triggerFonnteDispatch({
       event: 'PENGAJUAN_BARU',
+      stage: 'SUBMITTED',
       permohonan: persistedRecord,
-      recipients: [
-        ...hrUsers,
-        {
-          id: data.pegawaiId,
-          nama: data.namaPegawai,
-          role: applicantForWa?.role,
-          noHp: data.noHpSelamaCuti || applicantForWa?.noHp
-        }
-      ],
-      idempotencyKey: `${persistedRecord.id}:PENGAJUAN_BARU`,
+      recipients: buildStageRecipients('SUBMITTED', scopedSubmitRelations),
+      applicantScope: scopedSubmitRelations.applicantScope,
+      applicantSatkerId: scopedSubmitRelations.applicantSatkerId,
+      escalatedToDilmilti: scopedSubmitRelations.escalatedToDilmilti,
+      idempotencyKey: `${persistedRecord.id}:SUBMITTED`,
       statusLabel: 'MENUNGGU VERIFIKASI HR',
       pejabatNama: data.namaPegawai,
       catatan: data.alasanCuti
     });
-
-    if (plhUser) {
-      triggerFonnteDispatch({
-        event: 'KONFIRMASI_PLH',
-        permohonan: persistedRecord,
-        recipients: [plhUser],
-        idempotencyKey: `${persistedRecord.id}:KONFIRMASI_PLH_ASSIGN`,
-        statusLabel: 'PENUNJUKAN PLH (MENUNGGU KONFIRMASI)',
-        pejabatNama: data.namaPegawai,
-        catatan: `Anda ditunjuk sebagai Plh selama ${data.tanggalMulai} s/d ${data.tanggalSelesai}.`
-      });
-    }
 
     return {
       ...saveResult,
@@ -1471,13 +1661,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Process 0: Persetujuan Pelaksana Harian (Plh)
   const processPlhApproval = (permohonanId: string, disetujui: boolean, catatan: string) => {
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan) return;
+    const forwardCheck = validateForwardWorkflowTransition({ stage: 'PLH_CONFIRM', permohonan });
+    if (!permohonan || !forwardCheck.allowed) return;
 
     const finalCatatan = catatan || (disetujui ? 'Bersedia melaksanakan tugas harian sebagai Plh.' : 'Tidak bersedia.');
     const plhPersetujuan = {
       disetujui,
       catatan: finalCatatan,
-      tanggalAction: new Date().toLocaleString('id-ID')
+      tanggalAction: formatWitaAuditTimestamp()
     };
     const audit = createAuditEntry(
       disetujui ? 'Konfirmasi Plh: Bersedia' : 'Konfirmasi Plh: Menolak',
@@ -1493,7 +1684,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-    updatePermohonanOnServer(updatedRecord).catch(() => {});
+    updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
 
     addLog('Persetujuan Plh', `Pelaksana Harian (${currentUser.nama}) ${disetujui ? 'MENERIMA' : 'MENOLAK'} penunjukan Plh untuk permohonan ${permohonanId}`);
 
@@ -1507,19 +1698,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       { event: 'KONFIRMASI_PLH', targetTab: 'dashboard' }
     );
 
-    const applicantForPlhWa = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    const scopedPlhRespRelations = resolveScopedRelationsForPermohonan(
+      updatedRecord,
+      pegawaiList,
+      plhDelegations
+    );
     triggerFonnteDispatch({
       event: 'KONFIRMASI_PLH',
+      stage: 'PLH_RESPONDED',
       permohonan: updatedRecord,
-      recipients: [
-        {
-          id: permohonan.pegawaiId,
-          nama: permohonan.namaPegawai,
-          role: applicantForPlhWa?.role,
-          noHp: applicantForPlhWa?.noHp || permohonan.noHpSelamaCuti
-        }
-      ],
-      idempotencyKey: `${permohonanId}:KONFIRMASI_PLH_RESP:${disetujui ? 'YES' : 'NO'}`,
+      recipients: buildStageRecipients('PLH_RESPONDED', scopedPlhRespRelations),
+      applicantScope: scopedPlhRespRelations.applicantScope,
+      applicantSatkerId: scopedPlhRespRelations.applicantSatkerId,
+      escalatedToDilmilti: scopedPlhRespRelations.escalatedToDilmilti,
+      idempotencyKey: `${permohonanId}:PLH_RESPONDED:${disetujui ? 'YES' : 'NO'}`,
       statusLabel: disetujui ? 'PLH BERSEDIA' : 'PLH MENOLAK',
       pejabatNama: currentUser.nama,
       catatan: finalCatatan
@@ -1529,7 +1721,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Process 1: Verifikasi Petugas HR / Kepegawaian
   const processHrVerification = (permohonanId: string, keputusan: 'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK', catatan: string) => {
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan) return;
+    const forwardCheck = validateForwardWorkflowTransition({ stage: 'VERIFIKASI_HR', permohonan });
+    if (!permohonan || !forwardCheck.allowed) return;
 
     const hrApproval: TanggapanApproval = {
       olehPegawaiId: currentUser.id,
@@ -1538,7 +1731,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       level: 'HR',
       keputusan,
       catatan,
-      tanggalAction: new Date().toLocaleString('id-ID')
+      tanggalAction: formatWitaAuditTimestamp()
     };
 
     const pemohon = pegawaiList.find(p => p.id === permohonan.pegawaiId);
@@ -1592,7 +1785,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-    updatePermohonanOnServer(updatedRecord).catch(() => {});
+    updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
 
     if (dbSyncConfig.autoSync) {
       syncPermohonanStatusToMySQL({
@@ -1618,10 +1811,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // Notifications for next approver
-    let nextApproverForWa: Pegawai | undefined;
     if (nextStatus === 'MENUNGGU_KADILMILTI') {
       const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI') || pegawaiList.find(p => p.id === 'P001');
-      nextApproverForWa = kadilmilti;
       if (kadilmilti) {
         sendNotification(
           kadilmilti.id,
@@ -1635,7 +1826,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else if (nextStatus === 'MENUNGGU_ATASAN_LANGSUNG') {
       const atasanLangsungId = pemohon?.atasanLangsungId;
       const targetId = atasanLangsungId || pegawaiList.find(p => p.role === 'KADILMILTI')?.id;
-      nextApproverForWa = targetId ? pegawaiList.find(p => p.id === targetId) : undefined;
       if (targetId) {
         sendNotification(
           targetId,
@@ -1648,19 +1838,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
+    const hrStage =
+      keputusan === 'SETUJU' || keputusan === 'SETUJU_PERUBAHAN'
+        ? 'HR_APPROVED'
+        : 'HR_REJECTED';
+    const scopedHrRelations = resolveScopedRelationsForPermohonan(
+      updatedRecord,
+      pegawaiList,
+      plhDelegations
+    );
     triggerFonnteDispatch({
       event: 'VERIFIKASI_HR',
+      stage: hrStage,
       permohonan: updatedRecord,
-      recipients: [
-        {
-          id: permohonan.pegawaiId,
-          nama: permohonan.namaPegawai,
-          role: pemohon?.role,
-          noHp: pemohon?.noHp || permohonan.noHpSelamaCuti
-        },
-        nextApproverForWa
-      ],
-      idempotencyKey: `${permohonanId}:VERIFIKASI_HR:${keputusan}:${nextStatus}`,
+      recipients: buildStageRecipients(hrStage, scopedHrRelations, {
+        directToPejabatBerwenang: nextStatus === 'MENUNGGU_KADILMILTI'
+      }),
+      directToPejabatBerwenang: nextStatus === 'MENUNGGU_KADILMILTI',
+      applicantScope: scopedHrRelations.applicantScope,
+      applicantSatkerId: scopedHrRelations.applicantSatkerId,
+      escalatedToDilmilti: scopedHrRelations.escalatedToDilmilti,
+      idempotencyKey: `${permohonanId}:${hrStage}:${keputusan}`,
       statusLabel: nextStatus.replace(/_/g, ' '),
       pejabatNama: currentUser.nama,
       catatan
@@ -1670,7 +1868,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Process 2: Pertimbangan Atasan Langsung
   const processAtasanLangsungApproval = (permohonanId: string, keputusan: 'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK', catatan: string) => {
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan) return;
+    const forwardCheck = validateForwardWorkflowTransition({ stage: 'PERTIMBANGAN_ATASAN', permohonan });
+    if (!permohonan || !forwardCheck.allowed) return;
 
     const isPlhAct = currentUser.role !== 'ATASAN_LANGSUNG' && (isCurrentUserPlhAtasanLangsung || isCurrentUserPlhWakadilmilti || isCurrentUserPlhKadilmilti);
 
@@ -1683,7 +1882,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       level: 'ATASAN_LANGSUNG',
       keputusan,
       catatan,
-      tanggalAction: new Date().toLocaleString('id-ID')
+      tanggalAction: formatWitaAuditTimestamp()
     };
 
     let nextStatus: StatusPengajuan = permohonan.status;
@@ -1720,7 +1919,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-    updatePermohonanOnServer(updatedRecord).catch(() => {});
+    updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
 
     if (dbSyncConfig.autoSync) {
       syncPermohonanStatusToMySQL({
@@ -1748,10 +1947,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // Notify Kadilmilti (Atasan Paling Tinggi) if forwarded to Stage 3
-    let kadilmiltiForWa: Pegawai | undefined;
     if (nextStatus === 'MENUNGGU_KADILMILTI') {
       const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI');
-      kadilmiltiForWa = kadilmilti && kadilmilti.id !== currentUser.id ? kadilmilti : undefined;
       if (kadilmilti && kadilmilti.id !== currentUser.id) {
         sendNotification(
           kadilmilti.id,
@@ -1768,22 +1965,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    const pemohonForAtasanWa = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    const atasanStage =
+      keputusan === 'SETUJU' || keputusan === 'SETUJU_PERUBAHAN'
+        ? 'SUPERVISOR_APPROVED'
+        : keputusan === 'TANGGUHKAN'
+        ? 'SUPERVISOR_DEFERRED'
+        : 'REJECTED';
+    const scopedAtasanRelations = resolveScopedRelationsForPermohonan(
+      updatedRecord,
+      pegawaiList,
+      plhDelegations
+    );
     triggerFonnteDispatch({
       event: 'PERTIMBANGAN_ATASAN',
+      stage: atasanStage,
       permohonan: updatedRecord,
-      recipients: [
-        {
-          id: permohonan.pegawaiId,
-          nama: permohonan.namaPegawai,
-          role: pemohonForAtasanWa?.role,
-          noHp: pemohonForAtasanWa?.noHp || permohonan.noHpSelamaCuti
-        },
-        kadilmiltiForWa
-      ],
-      idempotencyKey: `${permohonanId}:PERTIMBANGAN_ATASAN:${keputusan}:${nextStatus}`,
-      statusLabel: keputusan === 'TANGGUHKAN' ? 'USULAN TANGGUHKAN (MENUNGGU KADILMILTI)' : nextStatus.replace(/_/g, ' '),
-      pejabatNama: currentUser.nama,
+      recipients: buildStageRecipients(atasanStage, scopedAtasanRelations),
+      applicantScope: scopedAtasanRelations.applicantScope,
+      applicantSatkerId: scopedAtasanRelations.applicantSatkerId,
+      escalatedToDilmilti: scopedAtasanRelations.escalatedToDilmilti,
+      idempotencyKey: `${permohonanId}:${atasanStage}:${keputusan}`,
+      statusLabel:
+        keputusan === 'TANGGUHKAN'
+          ? 'USULAN TANGGUHKAN (MENUNGGU KADILMILTI)'
+          : nextStatus.replace(/_/g, ' '),
+      pejabatNama: isPlhAct ? `Plh. Atasan Langsung (${currentUser.nama})` : currentUser.nama,
       catatan
     });
   };
@@ -1791,10 +1997,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Process 3: Keputusan Kadilmilti (Atasan Paling Tinggi)
   const processKadilmiltiDecision = (permohonanId: string, keputusan: 'SETUJU' | 'SETUJU_PERUBAHAN' | 'TANGGUHKAN' | 'TOLAK', catatan: string) => {
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan) return;
+    const forwardCheck = validateForwardWorkflowTransition({ stage: 'KEPUTUSAN_KADILMILTI', permohonan });
+    if (!permohonan || !forwardCheck.allowed) return;
 
     const isPlhAct = currentUser.role !== 'KADILMILTI' && isCurrentUserPlhKadilmilti;
-    const actionTime = new Date().toLocaleString('id-ID');
+    const actionTime = formatWitaAuditTimestamp();
 
     const kadilmiltiApproval: TanggapanApproval = {
       olehPegawaiId: currentUser.id,
@@ -1873,7 +2080,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-    updatePermohonanOnServer(updatedRecord).catch(() => {});
+    updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
 
     if (dbSyncConfig.autoSync) {
       syncPermohonanStatusToMySQL({
@@ -1902,70 +2109,84 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       { event: 'KEPUTUSAN_PEMOHON', targetTab: nextStatus.includes('DISETUJUI') || nextStatus === 'DITANGGUHKAN' ? 'rekap' : 'dashboard' }
     );
 
-    const pemohonForKadilWa = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    const scopedFinalRelations = resolveScopedRelationsForPermohonan(
+      updatedRecord,
+      pegawaiList,
+      plhDelegations
+    );
     triggerFonnteDispatch({
       event: 'KEPUTUSAN_KADILMILTI',
+      stage: 'FINAL_DECISION',
       permohonan: updatedRecord,
-      recipients: [
-        {
-          id: permohonan.pegawaiId,
-          nama: permohonan.namaPegawai,
-          role: pemohonForKadilWa?.role,
-          noHp: pemohonForKadilWa?.noHp || permohonan.noHpSelamaCuti
-        }
-      ],
-      idempotencyKey: `${permohonanId}:KEPUTUSAN_KADILMILTI:${nextStatus}`,
+      recipients: buildStageRecipients('FINAL_DECISION', scopedFinalRelations),
+      applicantScope: scopedFinalRelations.applicantScope,
+      applicantSatkerId: scopedFinalRelations.applicantSatkerId,
+      escalatedToDilmilti: scopedFinalRelations.escalatedToDilmilti,
+      idempotencyKey: `${permohonanId}:FINAL_DECISION:${nextStatus}`,
       statusLabel: nextStatus.replace(/_/g, ' '),
       pejabatNama: isPlhAct ? `Plh. Kadilmilti (${currentUser.nama})` : currentUser.nama,
       catatan
     });
   };
 
-  // Pembatalan Permohonan Cuti oleh Pemohon (HANYA sebelum keputusan final!)
+  const currentPlhFlags = {
+    isCurrentUserPlhKadilmilti,
+    isCurrentUserPlhWakadilmilti,
+    isCurrentUserPlhAtasanLangsung
+  };
+
+  // Pembatalan Permohonan Cuti oleh Pemohon (via State Machine Pembatalan Terpadu)
   const cancelPermohonan = (permohonanId: string, alasanBatal?: string): { success: boolean; message: string } => {
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan) return { success: false, message: 'Permohonan tidak ditemukan.' };
-
-    const cleanReason = (alasanBatal || '').trim();
-    if (!cleanReason) {
-      return { success: false, message: 'Alasan pembatalan wajib diisi.' };
+    const check = validateCancellationTransition({
+      actionType: 'PEMOHON_CANCEL_DIRECT',
+      actor: currentUser,
+      permohonan,
+      pegawaiList,
+      plhFlags: currentPlhFlags,
+      reason: alasanBatal
+    });
+    if (!permohonan || !check.valid || !check.normalizedReason) {
+      return { success: false, message: check.message || 'Permohonan tidak dapat dibatalkan.' };
     }
 
-    if (isApprovedFinal(permohonan) || permohonan.keputusanKadilmilti) {
-      return {
-        success: false,
-        message: 'Permohonan yang sudah mendapat keputusan final tidak dapat dibatalkan langsung. Gunakan fitur Ajukan Pembatalan / Penangguhan.'
-      };
-    }
-
-    if (!isPendingStatus(permohonan)) {
-      return { success: false, message: 'Permohonan ini sudah berstatus final dan tidak dapat dibatalkan.' };
-    }
-
+    const cleanReason = check.normalizedReason;
+    const actionTime = formatWitaAuditTimestamp();
     const previousStatus = permohonan.status;
     const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
     const returnedSplit = wasDeducted ? rollbackAnnualQuotaFifo(permohonan.pegawaiId, permohonan) : null;
+    const dampakKuota =
+      wasDeducted && returnedSplit
+        ? `Hak cuti dikembalikan +${permohonan.jumlahHari} hari ke bucket asal (${formatFifoDeductionText(returnedSplit)})`
+        : 'Hak cuti tetap utuh (tidak terpotong)';
 
     const audit = createAuditEntry(
       'Pembatalan Pengajuan oleh Pemohon',
       cleanReason,
       previousStatus,
       'DIBATALKAN',
-      wasDeducted && returnedSplit
-        ? `Hak cuti dikembalikan +${permohonan.jumlahHari} hari ke bucket asal (${formatFifoDeductionText(returnedSplit)})`
-        : 'Hak cuti tetap utuh (tidak terpotong)'
+      dampakKuota
     );
 
     const updatedRecord: PermohonanCuti = {
       ...permohonan,
       status: 'DIBATALKAN' as StatusPengajuan,
+      lifecycleStatus: 'CANCELLED',
       alasanBatal: cleanReason,
+      cancelledAtWita: actionTime,
+      cancelledBy: buildCancelledByMetadata({ actor: currentUser, alasan: cleanReason, waktuWita: actionTime }),
       kuotaSudahDipotong: false,
       rincianPotongKuota: undefined,
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-    updatePermohonanOnServer(updatedRecord).catch(() => {});
+    cancelPermohonanOnServer({
+      permohonanId,
+      actionType: 'PEMOHON_CANCEL_DIRECT',
+      reason: cleanReason,
+      permohonan: updatedRecord,
+      actor: { id: currentUser.id, role: currentUser.role, nama: currentUser.nama }
+    }).catch(() => {});
 
     if (dbSyncConfig.autoSync) {
       syncPermohonanStatusToMySQL({
@@ -1988,7 +2209,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       { event: 'PEMBATALAN_CUTI', targetTab: 'dashboard' }
     );
 
-    const hrUsers = pegawaiList.filter(p => isHrRole(p.role));
+    const pemohonCancel = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    const hrUsers = pegawaiList.filter(p =>
+      isHrAuthorizedForPermohonan(p, updatedRecord, pemohonCancel)
+    );
     hrUsers.forEach(hr => {
       sendNotification(
         hr.id,
@@ -1996,25 +2220,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `Permohonan cuti No. ${permohonan.nomorSurat} a.n. ${permohonan.namaPegawai} telah DIBATALKAN oleh pemohon. Alasan: ${cleanReason}`,
         'INFO',
         permohonanId,
-        { event: 'PEMBATALAN_CUTI', targetTab: 'persetujuan' }
+        { event: 'PEMBATALAN_CUTI', targetTab: 'persetujuan', inAppOnly: true }
       );
     });
 
-    const pemohonCancelWa = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    const scopedCancelRelations = resolveScopedRelationsForPermohonan(
+      updatedRecord,
+      pegawaiList,
+      plhDelegations
+    );
     triggerFonnteDispatch({
       event: 'PEMBATALAN_PENCABUTAN',
+      stage: 'CANCELLED',
       permohonan: updatedRecord,
-      recipients: [
-        {
-          id: permohonan.pegawaiId,
-          nama: permohonan.namaPegawai,
-          role: pemohonCancelWa?.role,
-          noHp: pemohonCancelWa?.noHp || permohonan.noHpSelamaCuti
-        },
-        ...hrUsers
-      ],
-      idempotencyKey: `${permohonanId}:DIBATALKAN_PEMOHON`,
-      statusLabel: 'DIBATALKAN PEMOHON',
+      recipients: buildStageRecipients('CANCELLED', scopedCancelRelations),
+      applicantScope: scopedCancelRelations.applicantScope,
+      applicantSatkerId: scopedCancelRelations.applicantSatkerId,
+      escalatedToDilmilti: scopedCancelRelations.escalatedToDilmilti,
+      idempotencyKey: `${permohonanId}:CANCELLED`,
+      statusLabel: 'DIBATALKAN PEMOHON (CANCELLED)',
       pejabatNama: currentUser.nama,
       catatan: cleanReason
     });
@@ -2029,20 +2253,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     alasan: string
   ): { success: boolean; message: string } => {
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan) return { success: false, message: 'Permohonan tidak ditemukan.' };
-    if (permohonan.pegawaiId !== currentUser.id && currentUser.role !== 'ADMIN') {
-      return { success: false, message: 'Hanya pemohon yang dapat mengajukan pembatalan/penangguhan atas berkas ini.' };
+    const check = validateCancellationTransition({
+      actionType: 'PEMOHON_REQUEST_POST_APPROVAL',
+      actor: currentUser,
+      permohonan,
+      pegawaiList,
+      plhFlags: currentPlhFlags,
+      reason: alasan,
+      jenisUsulan: jenis
+    });
+    if (!permohonan || !check.valid || !check.normalizedReason) {
+      return { success: false, message: check.message || 'Usulan pembatalan tidak valid.' };
     }
-    if (!isApprovedFinal(permohonan)) {
-      return { success: false, message: 'Pengajuan pembatalan/penangguhan pasca-persetujuan hanya untuk cuti yang sudah disetujui.' };
-    }
-    if (hasActiveCancellationRequest(permohonan)) {
-      return { success: false, message: 'Masih ada usulan pembatalan/penangguhan yang sedang diproses.' };
-    }
-    const cleanReason = alasan.trim();
-    if (!cleanReason) {
-      return { success: false, message: 'Alasan pengajuan wajib diisi.' };
-    }
+
+    const cleanReason = check.normalizedReason;
+    const actionTime = formatWitaAuditTimestamp();
 
     const reqObj: PengajuanPembatalan = {
       id: 'BTL-' + Date.now(),
@@ -2051,7 +2276,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       diajukanOlehId: currentUser.id,
       diajukanOlehNama: currentUser.nama,
       diajukanOlehRole: currentUser.role,
-      tanggalPengajuan: new Date().toLocaleString('id-ID'),
+      tanggalPengajuan: actionTime,
       tahap: 'MENUNGGU_VERIFIKASI_HR'
     };
 
@@ -2069,11 +2294,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-    updatePermohonanOnServer(updatedRecord).catch(() => {});
+    updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
 
     addLog('Usulan Pembatalan/Penangguhan', `${currentUser.nama} mengajukan ${jenis} untuk ${permohonanId}. Alasan: ${cleanReason}`);
 
-    const hrUsers = pegawaiList.filter(p => isHrRole(p.role));
+    const pemohonCancelReq = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    const hrUsers = pegawaiList.filter(p =>
+      isHrAuthorizedForPermohonan(p, updatedRecord, pemohonCancelReq)
+    );
     hrUsers.forEach(hr => {
       sendNotification(
         hr.id,
@@ -2081,8 +2309,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `${permohonan.namaPegawai} mengajukan ${jenis.toLowerCase()} atas cuti yang sudah disetujui (${permohonan.nomorSurat}). Alasan: ${cleanReason}`,
         'WARNING',
         permohonanId,
-        { event: 'USULAN_PEMBATALAN', targetTab: 'persetujuan' }
+        { event: 'USULAN_PEMBATALAN', targetTab: 'persetujuan', inAppOnly: true }
       );
+    });
+
+    const scopedCancelReqRelations = resolveScopedRelationsForPermohonan(
+      updatedRecord,
+      pegawaiList,
+      plhDelegations
+    );
+    triggerFonnteDispatch({
+      event: 'PEMBATALAN_PENCABUTAN',
+      stage: 'SUBMITTED',
+      permohonan: updatedRecord,
+      recipients: buildStageRecipients('SUBMITTED', scopedCancelReqRelations),
+      applicantScope: scopedCancelReqRelations.applicantScope,
+      applicantSatkerId: scopedCancelReqRelations.applicantSatkerId,
+      escalatedToDilmilti: scopedCancelReqRelations.escalatedToDilmilti,
+      requestScopeId: `${permohonanId}#${reqObj.id}`,
+      idempotencyKey: `${permohonanId}#${reqObj.id}:SUBMITTED`,
+      statusLabel: `USULAN ${jenis} (MENUNGGU VERIFIKASI HR)`,
+      pejabatNama: currentUser.nama,
+      catatan: cleanReason
     });
 
     return {
@@ -2098,22 +2346,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     catatan: string
   ): { success: boolean; message: string } => {
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan || !permohonan.pengajuanPembatalan) {
-      return { success: false, message: 'Tidak ada usulan pembatalan/penangguhan aktif pada permohonan ini.' };
-    }
-    const cleanReason = catatan.trim();
-    if (!cleanReason) {
-      return { success: false, message: 'Catatan/alasan keputusan wajib diisi.' };
+    const check = validateCancellationTransition({
+      actionType: 'WORKFLOW_STEP_DECISION',
+      actor: currentUser,
+      permohonan,
+      pegawaiList,
+      plhFlags: currentPlhFlags,
+      reason: catatan
+    });
+    if (!permohonan || !permohonan.pengajuanPembatalan || !check.valid || !check.normalizedReason) {
+      return { success: false, message: check.message || 'Usulan pembatalan/penangguhan tidak valid.' };
     }
 
+    const cleanReason = check.normalizedReason;
     const req = permohonan.pengajuanPembatalan;
-    const actionTime = new Date().toLocaleString('id-ID');
+    const actionTime = formatWitaAuditTimestamp();
     const pemohon = pegawaiList.find(p => p.id === permohonan.pegawaiId);
     const isAdmin = currentUser.role === 'ADMIN';
 
     if (req.tahap === 'MENUNGGU_VERIFIKASI_HR') {
-      if (!isHrRole(currentUser.role) && !isAdmin) {
-        return { success: false, message: 'Tahap ini hanya dapat diproses oleh Petugas HR.' };
+      if (!isAdmin && !isHrAuthorizedForPermohonan(currentUser, permohonan, pemohon)) {
+        return { success: false, message: 'Tahap ini hanya dapat diproses oleh Petugas HR yang berwenang atas satker terkait.' };
       }
       const approval: TanggapanApproval = {
         olehPegawaiId: currentUser.id,
@@ -2143,7 +2396,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         auditTrail: [...(permohonan.auditTrail || []), audit]
       };
       setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-      updatePermohonanOnServer(updatedRecord).catch(() => {});
+      updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
 
       if (disetujui) {
         const nextReceiverId = isDirectToKadilmilti
@@ -2169,6 +2422,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           { event: 'USULAN_PEMBATALAN', targetTab: 'dashboard' }
         );
       }
+
+      const cancelHrStage = disetujui ? 'HR_APPROVED' : 'HR_REJECTED';
+      const scopedCancelHrRelations = resolveScopedRelationsForPermohonan(
+        updatedRecord,
+        pegawaiList,
+        plhDelegations
+      );
+      triggerFonnteDispatch({
+        event: 'PEMBATALAN_PENCABUTAN',
+        stage: cancelHrStage,
+        permohonan: updatedRecord,
+        recipients: buildStageRecipients(cancelHrStage, scopedCancelHrRelations, {
+          directToPejabatBerwenang: isDirectToKadilmilti
+        }),
+        directToPejabatBerwenang: isDirectToKadilmilti,
+        applicantScope: scopedCancelHrRelations.applicantScope,
+        applicantSatkerId: scopedCancelHrRelations.applicantSatkerId,
+        escalatedToDilmilti: scopedCancelHrRelations.escalatedToDilmilti,
+        requestScopeId: `${permohonanId}#${req.id}`,
+        idempotencyKey: `${permohonanId}#${req.id}:${cancelHrStage}`,
+        statusLabel: `USULAN ${req.jenis} (${nextTahap.replace(/_/g, ' ')})`,
+        pejabatNama: currentUser.nama,
+        catatan: cleanReason
+      });
 
       addLog(`Verifikasi Usulan ${req.jenis}`, `${currentUser.nama} ${disetujui ? 'meneruskan' : 'menolak'} usulan ${permohonanId}`);
       return { success: true, message: disetujui ? 'Usulan berhasil diverifikasi dan diteruskan.' : 'Usulan ditolak, cuti tetap berlaku.' };
@@ -2205,7 +2482,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         auditTrail: [...(permohonan.auditTrail || []), audit]
       };
       setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-      updatePermohonanOnServer(updatedRecord).catch(() => {});
+      updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
 
       if (disetujui) {
         const kadilmilti = pegawaiList.find(p => p.role === 'KADILMILTI');
@@ -2229,6 +2506,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           { event: 'USULAN_PEMBATALAN', targetTab: 'dashboard' }
         );
       }
+
+      const cancelAtasanStage = disetujui ? 'SUPERVISOR_APPROVED' : 'REJECTED';
+      const scopedCancelAtasanRelations = resolveScopedRelationsForPermohonan(
+        updatedRecord,
+        pegawaiList,
+        plhDelegations
+      );
+      triggerFonnteDispatch({
+        event: 'PEMBATALAN_PENCABUTAN',
+        stage: cancelAtasanStage,
+        permohonan: updatedRecord,
+        recipients: buildStageRecipients(cancelAtasanStage, scopedCancelAtasanRelations),
+        applicantScope: scopedCancelAtasanRelations.applicantScope,
+        applicantSatkerId: scopedCancelAtasanRelations.applicantSatkerId,
+        escalatedToDilmilti: scopedCancelAtasanRelations.escalatedToDilmilti,
+        requestScopeId: `${permohonanId}#${req.id}`,
+        idempotencyKey: `${permohonanId}#${req.id}:${cancelAtasanStage}`,
+        statusLabel: `USULAN ${req.jenis} (${nextTahap.replace(/_/g, ' ')})`,
+        pejabatNama: currentUser.nama,
+        catatan: cleanReason
+      });
 
       addLog(`Pertimbangan Usulan ${req.jenis}`, `${currentUser.nama} ${disetujui ? 'menyetujui' : 'menolak'} usulan ${permohonanId}`);
       return { success: true, message: disetujui ? 'Rekomendasi diteruskan ke Kadilmilti.' : 'Usulan ditolak, cuti tetap berlaku.' };
@@ -2265,6 +2563,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const finalStatus: StatusPengajuan = disetujui ? targetStatus : permohonan.status;
+      const isCancelledFinal = disetujui && finalStatus === 'DIBATALKAN';
       const nextMeta = disetujui && targetStatus === 'DITANGGUHKAN'
         ? buildSuspensionMeta(permohonan, 'KADILMILTI', cleanReason, {
             diusulkanOlehNama: req.diajukanOlehNama,
@@ -2284,7 +2583,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updatedRecord: PermohonanCuti = {
         ...permohonan,
         status: finalStatus,
-        alasanBatal: disetujui && targetStatus === 'DIBATALKAN' ? cleanReason : permohonan.alasanBatal,
+        lifecycleStatus: isCancelledFinal ? 'CANCELLED' : 'ACTIVE',
+        alasanBatal: isCancelledFinal ? cleanReason : permohonan.alasanBatal,
+        cancelledAtWita: isCancelledFinal ? actionTime : permohonan.cancelledAtWita,
+        cancelledBy: isCancelledFinal
+          ? buildCancelledByMetadata({ actor: currentUser, alasan: cleanReason, waktuWita: actionTime })
+          : permohonan.cancelledBy,
         kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
         rincianPotongKuota: permohonan.jenisCuti === 'CUTI_TAHUNAN' && nextQuotaFlag ? nextRincianPotong : undefined,
         metadataPenangguhan: nextMeta,
@@ -2293,7 +2597,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         auditTrail: [...(permohonan.auditTrail || []), audit]
       };
       setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-      updatePermohonanOnServer(updatedRecord).catch(() => {});
+      if (isCancelledFinal) {
+        cancelPermohonanOnServer({
+          permohonanId,
+          actionType: 'WORKFLOW_STEP_DECISION',
+          reason: cleanReason,
+          permohonan: updatedRecord,
+          actor: { id: currentUser.id, role: currentUser.role, nama: currentUser.nama },
+          targetStatus: finalStatus
+        }).catch(() => {});
+      } else {
+        updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
+      }
 
       if (dbSyncConfig.autoSync && disetujui) {
         syncPermohonanStatusToMySQL({
@@ -2318,19 +2633,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       addLog(`Keputusan Usulan ${req.jenis}`, `${currentUser.nama} ${disetujui ? `mengesahkan ${finalStatus}` : 'menolak usulan'} pada ${permohonanId}`);
 
-      const pemohonForCancelWf = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+      const cancelFinalStage = disetujui
+        ? (finalStatus === 'DITANGGUHKAN' ? 'REVOKED' : 'CANCELLED')
+        : 'FINAL_DECISION';
+      const scopedCancelWfRelations = resolveScopedRelationsForPermohonan(
+        updatedRecord,
+        pegawaiList,
+        plhDelegations
+      );
       triggerFonnteDispatch({
         event: 'PEMBATALAN_PENCABUTAN',
+        stage: cancelFinalStage,
         permohonan: updatedRecord,
-        recipients: [
-          {
-            id: permohonan.pegawaiId,
-            nama: permohonan.namaPegawai,
-            role: pemohonForCancelWf?.role,
-            noHp: pemohonForCancelWf?.noHp || permohonan.noHpSelamaCuti
-          }
-        ],
-        idempotencyKey: `${permohonanId}:USULAN_${req.jenis}:${disetujui ? 'DISETUJUI' : 'DITOLAK'}`,
+        recipients: buildStageRecipients(cancelFinalStage, scopedCancelWfRelations),
+        applicantScope: scopedCancelWfRelations.applicantScope,
+        applicantSatkerId: scopedCancelWfRelations.applicantSatkerId,
+        escalatedToDilmilti: scopedCancelWfRelations.escalatedToDilmilti,
+        requestScopeId: disetujui ? permohonanId : `${permohonanId}#${req.id}`,
+        idempotencyKey: `${permohonanId}:${cancelFinalStage}:${disetujui ? 'DISETUJUI' : 'DITOLAK'}`,
         statusLabel: `${req.jenis} ${disetujui ? `DISAHKAN (${finalStatus.replace(/_/g, ' ')})` : 'DITOLAK'}`,
         pejabatNama: isPlhAct ? `Plh. Kadilmilti (${currentUser.nama})` : currentUser.nama,
         catatan: cleanReason
@@ -2346,30 +2666,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: false, message: 'Usulan pembatalan/penangguhan sudah selesai diproses.' };
   };
 
-  // HR / Admin: Koreksi atau Pembatalan Administratif wajib alasan & tercatat audit trail
+  // HR / Admin: Koreksi atau Pembatalan Administratif (wajib alasan, cek scope Satker, audit WITA, FIFO rollback)
   const hrAdminCancelOrCorrect = (
     permohonanId: string,
     alasan: string,
     mode: 'BATALKAN' | 'KOREKSI_CATATAN'
   ): { success: boolean; message: string } => {
-    if (!isHrRole(currentUser.role) && currentUser.role !== 'ADMIN') {
-      return { success: false, message: 'Hanya Petugas HR atau Admin yang dapat melakukan aksi administratif ini.' };
-    }
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan) return { success: false, message: 'Permohonan tidak ditemukan.' };
-
-    const cleanReason = alasan.trim();
-    if (!cleanReason) {
-      return { success: false, message: 'Alasan koreksi/pembatalan administratif wajib diisi.' };
+    const actionType = mode === 'BATALKAN' ? 'HR_ADMIN_CANCEL' : 'HR_ADMIN_CORRECT';
+    const check = validateCancellationTransition({
+      actionType,
+      actor: currentUser,
+      permohonan,
+      pegawaiList,
+      plhFlags: currentPlhFlags,
+      reason: alasan
+    });
+    if (!permohonan || !check.valid || !check.normalizedReason) {
+      return { success: false, message: check.message || 'Aksi administratif HR tidak valid.' };
     }
 
-    if (mode === 'BATALKAN' && isApprovedFinal(permohonan)) {
-      return {
-        success: false,
-        message: 'Cuti yang sudah disetujui Kadilmilti hanya dapat dicabut secara resmi oleh Pejabat Berwenang (Kadilmilti/Admin). Gunakan mode Koreksi Catatan atau teruskan ke Kadilmilti.'
-      };
-    }
-
+    const cleanReason = check.normalizedReason;
+    const actionTime = formatWitaAuditTimestamp();
     const prevStatus = permohonan.status;
     const nextStatus: StatusPengajuan = mode === 'BATALKAN' ? 'DIBATALKAN' : prevStatus;
     const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
@@ -2397,13 +2715,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const updatedRecord: PermohonanCuti = {
       ...permohonan,
       status: nextStatus,
+      lifecycleStatus: mode === 'BATALKAN' ? 'CANCELLED' : (permohonan.lifecycleStatus || 'ACTIVE'),
       alasanBatal: mode === 'BATALKAN' ? `[HR] ${cleanReason}` : permohonan.alasanBatal,
+      cancelledAtWita: mode === 'BATALKAN' ? actionTime : permohonan.cancelledAtWita,
+      cancelledBy:
+        mode === 'BATALKAN'
+          ? buildCancelledByMetadata({ actor: currentUser, alasan: `[HR] ${cleanReason}`, waktuWita: actionTime })
+          : permohonan.cancelledBy,
       kuotaSudahDipotong: permohonan.jenisCuti === 'CUTI_TAHUNAN' ? nextQuotaFlag : false,
       rincianPotongKuota: permohonan.jenisCuti === 'CUTI_TAHUNAN' && nextQuotaFlag ? nextRincianPotong : undefined,
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-    updatePermohonanOnServer(updatedRecord).catch(() => {});
+    if (mode === 'BATALKAN') {
+      cancelPermohonanOnServer({
+        permohonanId,
+        actionType: 'HR_ADMIN_CANCEL',
+        reason: `[HR] ${cleanReason}`,
+        permohonan: updatedRecord,
+        actor: { id: currentUser.id, role: currentUser.role, nama: currentUser.nama }
+      }).catch(() => {});
+    } else {
+      updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
+    }
 
     if (dbSyncConfig.autoSync && mode === 'BATALKAN') {
       syncPermohonanStatusToMySQL({
@@ -2430,20 +2764,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     if (mode === 'BATALKAN') {
-      const pemohonForHrCancel = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+      const scopedHrCancelRelations = resolveScopedRelationsForPermohonan(
+        updatedRecord,
+        pegawaiList,
+        plhDelegations
+      );
       triggerFonnteDispatch({
         event: 'PEMBATALAN_PENCABUTAN',
+        stage: 'CANCELLED',
         permohonan: updatedRecord,
-        recipients: [
-          {
-            id: permohonan.pegawaiId,
-            nama: permohonan.namaPegawai,
-            role: pemohonForHrCancel?.role,
-            noHp: pemohonForHrCancel?.noHp || permohonan.noHpSelamaCuti
-          }
-        ],
-        idempotencyKey: `${permohonanId}:HR_BATALKAN:${Date.now()}`,
-        statusLabel: 'DIBATALKAN ADMINISTRATIF OLEH HR',
+        recipients: buildStageRecipients('CANCELLED', scopedHrCancelRelations),
+        applicantScope: scopedHrCancelRelations.applicantScope,
+        applicantSatkerId: scopedHrCancelRelations.applicantSatkerId,
+        escalatedToDilmilti: scopedHrCancelRelations.escalatedToDilmilti,
+        idempotencyKey: `${permohonanId}:CANCELLED`,
+        statusLabel: 'DIBATALKAN ADMINISTRATIF OLEH HR (CANCELLED)',
         pejabatNama: currentUser.nama,
         catatan: cleanReason
       });
@@ -2463,16 +2798,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     alasan: string
   ): { success: boolean; message: string } => {
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan) return { success: false, message: 'Permohonan tidak ditemukan.' };
-    if (permohonan.status !== 'MENUNGGU_ATASAN_LANGSUNG') {
-      return { success: false, message: 'Rekomendasi pembatalan hanya tersedia pada tahap pertimbangan Atasan Langsung.' };
-    }
-    const cleanReason = alasan.trim();
-    if (!cleanReason) {
-      return { success: false, message: 'Alasan rekomendasi pembatalan wajib diisi.' };
+    const check = validateCancellationTransition({
+      actionType: 'ATASAN_RECOMMEND_CANCEL',
+      actor: currentUser,
+      permohonan,
+      pegawaiList,
+      plhFlags: currentPlhFlags,
+      reason: alasan
+    });
+    if (!permohonan || !check.valid || !check.normalizedReason) {
+      return { success: false, message: check.message || 'Rekomendasi pembatalan tidak valid.' };
     }
 
-    const actionTime = new Date().toLocaleString('id-ID');
+    const cleanReason = check.normalizedReason;
+    const actionTime = formatWitaAuditTimestamp();
     const isPlhAct = currentUser.role !== 'ATASAN_LANGSUNG' && (isCurrentUserPlhAtasanLangsung || isCurrentUserPlhWakadilmilti);
 
     const approvalRecord: TanggapanApproval = {
@@ -2509,7 +2848,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-    updatePermohonanOnServer(updatedRecord).catch(() => {});
+    updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
 
     addLog('Rekomendasi Pembatalan Atasan', `${currentUser.nama} merekomendasikan pembatalan untuk ${permohonanId}. Alasan: ${cleanReason}`);
 
@@ -2534,20 +2873,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       { event: 'PEMBATALAN_CUTI', targetTab: 'dashboard' }
     );
 
-    const pemohonForAtasanRec = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    const scopedAtasanRecRelations = resolveScopedRelationsForPermohonan(
+      updatedRecord,
+      pegawaiList,
+      plhDelegations
+    );
     triggerFonnteDispatch({
       event: 'PERTIMBANGAN_ATASAN',
+      stage: 'SUPERVISOR_DEFERRED',
       permohonan: updatedRecord,
-      recipients: [
-        kadilmilti,
-        {
-          id: permohonan.pegawaiId,
-          nama: permohonan.namaPegawai,
-          role: pemohonForAtasanRec?.role,
-          noHp: pemohonForAtasanRec?.noHp || permohonan.noHpSelamaCuti
-        }
-      ],
-      idempotencyKey: `${permohonanId}:ATASAN_REKOMENDASI_BATAL`,
+      recipients: buildStageRecipients('SUPERVISOR_DEFERRED', scopedAtasanRecRelations),
+      applicantScope: scopedAtasanRecRelations.applicantScope,
+      applicantSatkerId: scopedAtasanRecRelations.applicantSatkerId,
+      escalatedToDilmilti: scopedAtasanRecRelations.escalatedToDilmilti,
+      idempotencyKey: `${permohonanId}:SUPERVISOR_DEFERRED:REKOM_BATAL`,
       statusLabel: 'REKOMENDASI PEMBATALAN ATASAN (KE KADILMILTI)',
       pejabatNama: isPlhAct ? `Plh. Atasan Langsung (${currentUser.nama})` : currentUser.nama,
       catatan: cleanReason
@@ -2562,21 +2901,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     hasil: 'DIBATALKAN' | 'DITANGGUHKAN',
     alasan: string
   ): { success: boolean; message: string } => {
-    const canRevoke = isKadilmiltiRole(currentUser.role) || isCurrentUserPlhKadilmilti || currentUser.role === 'ADMIN';
-    if (!canRevoke) {
-      return { success: false, message: 'Hanya Pejabat Berwenang (Kadilmilti / Plh. Kadilmilti / Admin) yang berwenang mencabut izin cuti.' };
-    }
     const permohonan = permohonanList.find(p => p.id === permohonanId);
-    if (!permohonan) return { success: false, message: 'Permohonan tidak ditemukan.' };
-
-    const cleanReason = alasan.trim();
-    if (!cleanReason) {
-      return { success: false, message: 'Alasan pencabutan/pembatalan resmi wajib diisi.' };
+    const check = validateCancellationTransition({
+      actionType: 'PEJABAT_REVOKE',
+      actor: currentUser,
+      permohonan,
+      pegawaiList,
+      plhFlags: currentPlhFlags,
+      reason: alasan,
+      targetStatus: hasil
+    });
+    if (!permohonan || !check.valid || !check.normalizedReason) {
+      return { success: false, message: check.message || 'Pencabutan izin cuti tidak valid.' };
     }
 
+    const cleanReason = check.normalizedReason;
     const prevStatus = permohonan.status;
     const isPlhAct = currentUser.role !== 'KADILMILTI' && isCurrentUserPlhKadilmilti;
-    const actionTime = new Date().toLocaleString('id-ID');
+    const actionTime = formatWitaAuditTimestamp();
 
     const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
     let dampakKuota = 'Hak cuti tetap utuh (tidak terpotong)';
@@ -2612,10 +2954,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dampakKuota
     );
 
+    const isCancelledStatus = hasil === 'DIBATALKAN';
     const updatedRecord: PermohonanCuti = {
       ...permohonan,
       status: hasil,
-      alasanBatal: hasil === 'DIBATALKAN' ? `[PENCABUTAN RESMI] ${cleanReason}` : permohonan.alasanBatal,
+      lifecycleStatus: isCancelledStatus ? 'CANCELLED' : 'ACTIVE',
+      alasanBatal: isCancelledStatus ? `[PENCABUTAN RESMI] ${cleanReason}` : permohonan.alasanBatal,
+      cancelledAtWita: isCancelledStatus ? actionTime : permohonan.cancelledAtWita,
+      cancelledBy: isCancelledStatus
+        ? buildCancelledByMetadata({ actor: currentUser, alasan: `[PENCABUTAN RESMI] ${cleanReason}`, waktuWita: actionTime })
+        : permohonan.cancelledBy,
       kuotaSudahDipotong: false,
       rincianPotongKuota: undefined,
       keputusanKadilmilti: kadilmiltiApproval,
@@ -2626,7 +2974,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       auditTrail: [...(permohonan.auditTrail || []), audit]
     };
     setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
-    updatePermohonanOnServer(updatedRecord).catch(() => {});
+    if (isCancelledStatus) {
+      cancelPermohonanOnServer({
+        permohonanId,
+        actionType: 'PEJABAT_REVOKE',
+        reason: `[PENCABUTAN RESMI] ${cleanReason}`,
+        permohonan: updatedRecord,
+        actor: { id: currentUser.id, role: currentUser.role, nama: currentUser.nama },
+        targetStatus: hasil
+      }).catch(() => {});
+    } else {
+      updatePermohonanOnServer(updatedRecord, { id: currentUser.id, role: currentUser.role }).catch(() => {});
+    }
 
     if (dbSyncConfig.autoSync) {
       syncPermohonanStatusToMySQL({
@@ -2649,7 +3008,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       { event: 'PEMBATALAN_CUTI', targetTab: hasil === 'DITANGGUHKAN' ? 'rekap' : 'dashboard' }
     );
 
-    const hrUsers = pegawaiList.filter(p => isHrRole(p.role));
+    const pemohonRevoke = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    const hrUsers = pegawaiList.filter(p =>
+      isHrAuthorizedForPermohonan(p, updatedRecord, pemohonRevoke)
+    );
     hrUsers.forEach(hr => {
       sendNotification(
         hr.id,
@@ -2657,32 +3019,147 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `Pejabat berwenang (${currentUser.nama}) menetapkan ${hasil} pada ${permohonan.nomorSurat}. ${dampakKuota}.`,
         'INFO',
         permohonanId,
-        { event: 'PEMBATALAN_CUTI', targetTab: 'persetujuan' }
+        { event: 'PEMBATALAN_CUTI', targetTab: 'persetujuan', inAppOnly: true }
       );
     });
 
-    const pemohonRevokeWa = pegawaiList.find(p => p.id === permohonan.pegawaiId);
+    const scopedRevokeRelations = resolveScopedRelationsForPermohonan(
+      updatedRecord,
+      pegawaiList,
+      plhDelegations
+    );
     triggerFonnteDispatch({
       event: 'PEMBATALAN_PENCABUTAN',
+      stage: 'REVOKED',
       permohonan: updatedRecord,
-      recipients: [
-        {
-          id: permohonan.pegawaiId,
-          nama: permohonan.namaPegawai,
-          role: pemohonRevokeWa?.role,
-          noHp: pemohonRevokeWa?.noHp || permohonan.noHpSelamaCuti
-        },
-        ...hrUsers
-      ],
-      idempotencyKey: `${permohonanId}:PENCABUTAN_RESMI:${hasil}`,
+      recipients: buildStageRecipients('REVOKED', scopedRevokeRelations),
+      applicantScope: scopedRevokeRelations.applicantScope,
+      applicantSatkerId: scopedRevokeRelations.applicantSatkerId,
+      escalatedToDilmilti: scopedRevokeRelations.escalatedToDilmilti,
+      idempotencyKey: `${permohonanId}:REVOKED:${hasil}`,
       statusLabel: `PENCABUTAN RESMI (${hasil})`,
-      pejabatNama: currentUser.nama,
+      pejabatNama: isPlhAct ? `Plh. Kadilmilti (${currentUser.nama})` : currentUser.nama,
       catatan: cleanReason
     });
 
     return {
       success: true,
       message: `Permohonan resmi ditetapkan ${hasil}. ${dampakKuota}.`
+    };
+  };
+
+  // Administrator: Penetapan Status Non-Aktif Terstandar VOID / ARCHIVED (wajib alasan, WITA audit, rollback FIFO)
+  const voidOrArchivePermohonan = (
+    permohonanId: string,
+    target: 'VOID' | 'ARCHIVED',
+    alasan: string
+  ): { success: boolean; message: string } => {
+    const permohonan = permohonanList.find(p => p.id === permohonanId);
+    const actionType = target === 'VOID' ? 'ADMIN_VOID' : 'ADMIN_ARCHIVE';
+    const check = validateCancellationTransition({
+      actionType,
+      actor: currentUser,
+      permohonan,
+      pegawaiList,
+      plhFlags: currentPlhFlags,
+      reason: alasan
+    });
+    if (!permohonan || !check.valid || !check.normalizedReason) {
+      return { success: false, message: check.message || 'Penonaktifan/pengarsipan tidak valid.' };
+    }
+
+    const cleanReason = check.normalizedReason;
+    const actionTime = formatWitaAuditTimestamp();
+    const prevStatus = permohonan.status;
+    const wasDeducted = isQuotaCurrentlyDeducted(permohonan);
+    let dampakKuota = 'Hak cuti tetap utuh (tidak terpotong)';
+    if (wasDeducted) {
+      const returned = rollbackAnnualQuotaFifo(permohonan.pegawaiId, permohonan);
+      dampakKuota = `Hak cuti tahunan dikembalikan +${permohonan.jumlahHari} hari ke bucket asal (${formatFifoDeductionText(returned)})`;
+    }
+
+    const nextStatus: StatusPengajuan =
+      target === 'VOID'
+        ? 'DIBATALKAN'
+        : prevStatus === 'DISETUJUI' || prevStatus === 'DISETUJUI_DENGAN_PERUBAHAN' || prevStatus === 'DITANGGUHKAN' || prevStatus === 'DITOLAK'
+        ? prevStatus
+        : 'DIBATALKAN';
+
+    const audit = createAuditEntry(
+      target === 'VOID' ? 'Penetapan VOID oleh Administrator' : 'Pengarsipan (ARCHIVED) oleh Administrator',
+      cleanReason,
+      prevStatus,
+      `${nextStatus} [${target}]`,
+      dampakKuota
+    );
+
+    const updatedRecord: PermohonanCuti = {
+      ...permohonan,
+      status: nextStatus,
+      lifecycleStatus: target,
+      alasanBatal: `[${target}] ${cleanReason}`,
+      cancelledAtWita: permohonan.cancelledAtWita || actionTime,
+      voidedAtWita: target === 'VOID' ? actionTime : permohonan.voidedAtWita,
+      archivedAtWita: target === 'ARCHIVED' ? actionTime : permohonan.archivedAtWita,
+      cancelledBy: buildCancelledByMetadata({
+        actor: currentUser,
+        alasan: `[${target}] ${cleanReason}`,
+        waktuWita: actionTime
+      }),
+      kuotaSudahDipotong: false,
+      rincianPotongKuota: undefined,
+      auditTrail: [...(permohonan.auditTrail || []), audit]
+    };
+
+    setPermohonanList(prev => prev.map(p => (p.id === permohonanId ? updatedRecord : p)));
+    cancelPermohonanOnServer({
+      permohonanId,
+      actionType,
+      reason: `[${target}] ${cleanReason}`,
+      permohonan: updatedRecord,
+      actor: { id: currentUser.id, role: currentUser.role, nama: currentUser.nama },
+      targetStatus: target
+    }).catch(() => {});
+
+    if (dbSyncConfig.autoSync) {
+      syncPermohonanStatusToMySQL({
+        permohonanId,
+        status: nextStatus,
+        catatan: `[${target}] ${cleanReason}`,
+        approverId: currentUser.id,
+        level: 'ADMIN'
+      }).catch(() => {});
+    }
+
+    addLog(
+      `Status Non-Aktif (${target})`,
+      `${currentUser.nama} menetapkan ${target} pada ${permohonanId}. ${dampakKuota}. Alasan: ${cleanReason}`
+    );
+
+    if (target === 'VOID') {
+      const scopedVoidRelations = resolveScopedRelationsForPermohonan(
+        updatedRecord,
+        pegawaiList,
+        plhDelegations
+      );
+      triggerFonnteDispatch({
+        event: 'PEMBATALAN_PENCABUTAN',
+        stage: 'CANCELLED',
+        permohonan: updatedRecord,
+        recipients: buildStageRecipients('CANCELLED', scopedVoidRelations),
+        applicantScope: scopedVoidRelations.applicantScope,
+        applicantSatkerId: scopedVoidRelations.applicantSatkerId,
+        escalatedToDilmilti: scopedVoidRelations.escalatedToDilmilti,
+        idempotencyKey: `${permohonanId}:CANCELLED:VOID`,
+        statusLabel: 'DIBATALKAN SISTEM (VOID)',
+        pejabatNama: currentUser.nama,
+        catatan: cleanReason
+      });
+    }
+
+    return {
+      success: true,
+      message: `Permohonan ${permohonanId} resmi berstatus ${target}. ${dampakKuota}.`
     };
   };
 
@@ -2700,7 +3177,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const testNotificationChannel = async (): Promise<{ success: boolean; message: string }> => {
     const waktu = new Date().toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' });
-    const judul = 'Uji Coba Sistem Notifikasi E-Cuti';
+    const judul = 'Uji Coba Sistem Notifikasi LOSARI Dilmilti V';
     const pesan = `Notifikasi uji coba untuk ${currentUser.nama}. Kanal in-app berjalan normal.`;
 
     if (notificationConfig.inAppEnabled) {
@@ -2836,6 +3313,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updateInstansiConfig,
       backupDatabase,
       restoreDatabase,
+      applyServerBackupRestore,
       activeToast,
       setActiveToast,
       dbStatus,
@@ -2868,6 +3346,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       hrAdminCancelOrCorrect,
       atasanRecommendCancellation,
       kadilmiltiRevokePermohonan,
+      voidOrArchivePermohonan,
       notificationConfig,
       notificationDispatchLogs,
       updateNotificationConfig,

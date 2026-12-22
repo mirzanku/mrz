@@ -10,11 +10,17 @@ import {
   isPendingUserAction,
   isOfficiallySuspended,
   hasActiveCancellationRequest,
+  isApprovedFinal,
   canApplicantCancelDirectly,
   canApplicantRequestCancellation,
   getSuspensionMetadata,
   getSubordinateHierarchy
 } from '../utils/approvalUtils';
+import {
+  buildCancellationSummary,
+  isInactivePermohonan,
+  resolveLifecycleStatus
+} from '../utils/cancellationStateMachine';
 import { computeAnnualLeaveBalance } from '../utils/leaveBalanceUtils';
 import { JenisAksiPembatalan } from '../types';
 import { 
@@ -128,13 +134,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
       } else if (statusFilter === 'MENUNGGU_KADILMILTI') {
         if (!isAwaitingKadilmilti(p)) return false;
       } else if (statusFilter === 'DISETUJUI') {
-        if (p.status !== 'DISETUJUI' && p.status !== 'DISETUJUI_DENGAN_PERUBAHAN') return false;
+        if (!isApprovedFinal(p)) return false;
       } else if (statusFilter === 'DITANGGUHKAN') {
-        if (p.status !== 'DITANGGUHKAN' || isAwaitingKadilmilti(p)) return false;
+        if (isInactivePermohonan(p) || p.status !== 'DITANGGUHKAN' || isAwaitingKadilmilti(p)) return false;
       } else if (statusFilter === 'DITOLAK') {
-        if (isAwaitingKadilmilti(p) || (p.status !== 'DITOLAK' && p.status !== 'DITANGGUHKAN')) return false;
+        if (isInactivePermohonan(p) || isAwaitingKadilmilti(p) || (p.status !== 'DITOLAK' && p.status !== 'DITANGGUHKAN')) return false;
+      } else if (statusFilter === 'NON_AKTIF') {
+        if (!isInactivePermohonan(p)) return false;
+      } else if (statusFilter === 'DIBATALKAN') {
+        if (resolveLifecycleStatus(p) !== 'CANCELLED') return false;
+      } else if (statusFilter === 'VOID' || statusFilter === 'ARCHIVED') {
+        if (resolveLifecycleStatus(p) !== statusFilter) return false;
       } else {
-        if (p.status !== statusFilter) return false;
+        if (isInactivePermohonan(p) || p.status !== statusFilter) return false;
       }
     }
 
@@ -204,6 +216,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
   const totalRejected = baseMetricsList.filter(p => !isAwaitingKadilmilti(p) && (p.status === 'DITOLAK' || p.status === 'DITANGGUHKAN')).length;
 
   const getStatusBadge = (item: PermohonanCuti) => {
+    if (isInactivePermohonan(item)) {
+      const summary = buildCancellationSummary(item);
+      return (
+        <div className="inline-flex flex-col items-start">
+          <span className="px-2.5 py-1 bg-slate-200 text-slate-700 text-xs font-bold rounded-full border border-slate-300">
+            {summary?.badgeText || 'CANCELLED'}
+          </span>
+          <span className="text-[10px] text-emerald-700 font-semibold mt-0.5">✓ Kuota cuti utuh</span>
+        </div>
+      );
+    }
+
     if (isAwaitingKadilmilti(item)) {
       if (isAtasanProposedSuspension(item)) {
         return (
@@ -283,7 +307,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
         <div>
           <div className="flex items-center gap-2 text-amber-400 font-semibold text-xs uppercase tracking-wider">
             <Building2 className="w-4 h-4" />
-            Pengadilan Militer Tinggi V Makassar & Jajaran • Sistem E-Cuti Hakim & ASN
+            LOSARI DILMILTI V MAKASSAR • Pengadilan Militer Tinggi V &amp; Jajaran
           </div>
           <h2 className="text-2xl font-black mt-1 text-slate-100">
             Selamat Datang, {currentUser.nama}
@@ -338,7 +362,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
             </div>
 
             <span className="text-[11px] text-slate-300 bg-white/10 border border-white/15 px-2.5 py-0.5 rounded-full font-medium">
-              E-Cuti Berbasis BKN 7/2021
+              LOSARI Dilmilti V • BKN 7/2021
             </span>
           </div>
         </div>
@@ -843,7 +867,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                       <option value="DISETUJUI">Telah Disetujui</option>
                       <option value="DITANGGUHKAN">Ditangguhkan</option>
                       <option value="DITOLAK">Ditolak</option>
-                      <option value="DIBATALKAN">Dibatalkan</option>
+                      <option value="NON_AKTIF">Semua Non-Aktif (Batal/Void/Arsip)</option>
+                      <option value="DIBATALKAN">Dibatalkan (CANCELLED)</option>
+                      <option value="VOID">Dibatalkan Sistem (VOID)</option>
+                      <option value="ARCHIVED">Diarsipkan (ARCHIVED)</option>
                     </select>
                     <ChevronDown className="w-3.5 h-3.5 text-slate-300 absolute right-2.5 top-2.5 pointer-events-none" />
                   </div>
@@ -1153,7 +1180,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
             ) : (
               <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
                 {mySubordinates.map(sub => {
-                  const subLeaves = permohonanList.filter(p => p.pegawaiId === sub.id && (p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN'));
+                  const subLeaves = permohonanList.filter(p => p.pegawaiId === sub.id && isApprovedFinal(p));
                   const subBalance = computeAnnualLeaveBalance(sub.kuotaCuti);
                   const sisa = subBalance.sisaTotal;
                   const depth = subordinateDepthById[sub.id] || 1;
@@ -1233,18 +1260,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab, setSelectedP
                 Plh Tugas Pemohon Cuti
               </h3>
               <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800">
-                {permohonanList.filter(p => p.plhNama).length} Terdaftar
+                {permohonanList.filter(p => p.plhNama && !isInactivePermohonan(p)).length} Terdaftar
               </span>
             </div>
 
-            {permohonanList.filter(p => p.plhNama).length === 0 ? (
+            {permohonanList.filter(p => p.plhNama && !isInactivePermohonan(p)).length === 0 ? (
               <p className="text-xs text-slate-500 italic py-2">
-                Belum ada pelimpahan tugas Plh yang terdaftar.
+                Belum ada pelimpahan tugas Plh aktif yang terdaftar.
               </p>
             ) : (
               <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
                 {permohonanList
-                  .filter(p => p.plhNama)
+                  .filter(p => p.plhNama && !isInactivePermohonan(p))
                   .slice(0, 3)
                   .map(item => (
                     <div key={item.id} className="p-3 rounded-xl bg-amber-50/50 border border-amber-200/60 text-xs space-y-1">

@@ -19,6 +19,14 @@ import { UbahPassword } from './components/UbahPassword';
 import { NotificationCenter } from './components/NotificationCenter';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { FonnteSettings } from './components/FonnteSettings';
+import {
+  DeepLinkStage,
+  clearPendingLoginRedirect,
+  getDeepLinkTargetUrl,
+  parseDeepLinkLocation,
+  readPendingLoginRedirect,
+  savePendingLoginRedirect
+} from './utils/deepLink';
 import { ShieldAlert } from 'lucide-react';
 
 const AccessDeniedView: React.FC<{ setActiveTab: (tab: string) => void }> = ({ setActiveTab }) => {
@@ -46,16 +54,86 @@ function AppContent() {
   const { isLoggedIn, currentUser } = useApp();
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [selectedPermohonanId, setSelectedPermohonanId] = useState<string>('');
+  const [deepLinkStage, setDeepLinkStage] = useState<DeepLinkStage | undefined>(undefined);
+  const [pendingRedirectPath, setPendingRedirectPath] = useState<string | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    return (
+      getDeepLinkTargetUrl(window.location.pathname, window.location.search) ||
+      readPendingLoginRedirect(window.location.search) ||
+      undefined
+    );
+  });
 
-  // Default to Dashboard when logging in
+  // Redirect unauthenticated deep-link visits to /login?redirect=... and restore destination URL after login
   useEffect(() => {
-    if (isLoggedIn) {
+    if (typeof window === 'undefined') return;
+
+    const applyRouteFromCurrentLocation = () => {
+      if (!isLoggedIn) {
+        const directTarget = getDeepLinkTargetUrl(window.location.pathname, window.location.search);
+        if (directTarget) {
+          savePendingLoginRedirect(directTarget);
+          setPendingRedirectPath(directTarget);
+          window.history.replaceState(null, '', `/login?redirect=${encodeURIComponent(directTarget)}`);
+          return;
+        }
+        const savedRedirect = readPendingLoginRedirect(window.location.search);
+        if (savedRedirect) {
+          savePendingLoginRedirect(savedRedirect);
+          setPendingRedirectPath(savedRedirect);
+        } else {
+          setPendingRedirectPath(undefined);
+        }
+        return;
+      }
+
+      // Logged in: restore any saved post-login deep-link target or honor current URL directly
+      const pendingTarget = readPendingLoginRedirect(window.location.search);
+      if (pendingTarget) {
+        clearPendingLoginRedirect();
+        setPendingRedirectPath(undefined);
+        window.history.replaceState(null, '', pendingTarget);
+      }
+
+      const activeTarget = pendingTarget || `${window.location.pathname}${window.location.search}`;
+      const [destPathname, destQuery] = activeTarget.split('?');
+      const parsed = parseDeepLinkLocation(destPathname, destQuery ? `?${destQuery}` : '');
+
+      if (parsed) {
+        if (parsed.permohonanId) {
+          setSelectedPermohonanId(parsed.permohonanId);
+        }
+        setDeepLinkStage(parsed.stage);
+        setActiveTab(parsed.tab);
+        return;
+      }
+
+      if (window.location.pathname === '/login') {
+        window.history.replaceState(null, '', '/');
+      }
+      setDeepLinkStage(undefined);
       setActiveTab('dashboard');
-    }
+    };
+
+    applyRouteFromCurrentLocation();
+    window.addEventListener('popstate', applyRouteFromCurrentLocation);
+    return () => window.removeEventListener('popstate', applyRouteFromCurrentLocation);
   }, [isLoggedIn, currentUser?.id]);
 
+  const handleNavigateTab = (nextTab: string) => {
+    setActiveTab(nextTab);
+    if (
+      typeof window !== 'undefined' &&
+      nextTab !== 'persetujuan' &&
+      window.location.pathname !== '/'
+    ) {
+      setDeepLinkStage(undefined);
+      window.history.replaceState(null, '', '/');
+    }
+  };
+
   if (!isLoggedIn) {
-    return <LoginScreen />;
+    return <LoginScreen pendingRedirectPath={pendingRedirectPath} />;
   }
 
   const renderTabContent = () => {
@@ -66,40 +144,40 @@ function AppContent() {
 
     switch (activeTab) {
       case 'dashboard':
-        return <Dashboard setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
+        return <Dashboard setActiveTab={handleNavigateTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'pengajuan':
-        return <PengajuanCutiForm setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
+        return <PengajuanCutiForm setActiveTab={handleNavigateTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'persetujuan':
-        if (!isApprover) return <AccessDeniedView setActiveTab={setActiveTab} />;
-        return <PersetujuanCuti initialSelectedId={selectedPermohonanId} />;
+        if (!isApprover) return <AccessDeniedView setActiveTab={handleNavigateTab} />;
+        return <PersetujuanCuti initialSelectedId={selectedPermohonanId} deepLinkStage={deepLinkStage} />;
       case 'notifikasi':
-        return <NotificationCenter setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
+        return <NotificationCenter setActiveTab={handleNavigateTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'bawahan':
-        if (!isApprover) return <AccessDeniedView setActiveTab={setActiveTab} />;
-        return <BawahanMonitoring setSelectedPermohonanId={setSelectedPermohonanId} setActiveTab={setActiveTab} />;
+        if (!isApprover) return <AccessDeniedView setActiveTab={handleNavigateTab} />;
+        return <BawahanMonitoring setSelectedPermohonanId={setSelectedPermohonanId} setActiveTab={handleNavigateTab} />;
       case 'plh_pimpinan':
-        if (!isLeadership) return <AccessDeniedView setActiveTab={setActiveTab} />;
+        if (!isLeadership) return <AccessDeniedView setActiveTab={handleNavigateTab} />;
         return <PlhLeadershipManager />;
       case 'rekap':
-        return <SuratCutiPrint selectedId={selectedPermohonanId} setActiveTab={setActiveTab} />;
+        return <SuratCutiPrint selectedId={selectedPermohonanId} setActiveTab={handleNavigateTab} />;
       case 'pegawai':
       case 'setup_instansi':
       case 'backup_restore':
       case 'penomoran':
       case 'registrasi_akun':
       case 'pengaturan_fonnte':
-        if (!isAdmin) return <AccessDeniedView setActiveTab={setActiveTab} />;
+        if (!isAdmin) return <AccessDeniedView setActiveTab={handleNavigateTab} />;
         if (activeTab === 'pegawai') return <PegawaiCRUD />;
         if (activeTab === 'setup_instansi') return <SetupInstansi />;
         if (activeTab === 'backup_restore') return <BackupRestore />;
         if (activeTab === 'penomoran') return <AdminNumberingSettings />;
         if (activeTab === 'registrasi_akun') return <RegistrasiAkun />;
         if (activeTab === 'pengaturan_fonnte') return <FonnteSettings />;
-        return <Dashboard setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
+        return <Dashboard setActiveTab={handleNavigateTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
       case 'ubah_password':
         return <UbahPassword />;
       default:
-        return <Dashboard setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
+        return <Dashboard setActiveTab={handleNavigateTab} setSelectedPermohonanId={setSelectedPermohonanId} />;
     }
   };
 
@@ -107,25 +185,32 @@ function AppContent() {
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-800 antialiased selection:bg-amber-400 selection:text-slate-950 print:bg-white print:min-h-0 print:block print:p-0 print:m-0">
       
       {/* Top Fixed Navbar */}
-      <Navbar setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />
+      <Navbar setActiveTab={handleNavigateTab} setSelectedPermohonanId={setSelectedPermohonanId} />
 
       {/* Real-time Notification Banner */}
-      <NotificationToast setActiveTab={setActiveTab} setSelectedPermohonanId={setSelectedPermohonanId} />
+      <NotificationToast setActiveTab={handleNavigateTab} setSelectedPermohonanId={setSelectedPermohonanId} />
 
       {/* Main Layout Area */}
       <div className="flex-1 max-w-7xl w-full mx-auto flex flex-col md:flex-row print:block print:max-w-none print:w-full print:p-0 print:m-0">
         
         {/* Navigation Sidebar (Desktop >= md) */}
-        <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} />
+        <Sidebar activeTab={activeTab} setActiveTab={handleNavigateTab} />
 
         {/* Main Content View Container */}
-        <main className="flex-1 p-3 sm:p-6 lg:p-8 pb-24 md:pb-8 overflow-y-auto min-w-0 print:p-0 print:m-0 print:overflow-visible">
-          {renderTabContent()}
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 pb-24 md:pb-8 overflow-y-auto min-w-0 print:p-0 print:m-0 print:overflow-visible flex flex-col">
+          <div className="flex-1">
+            {renderTabContent()}
+          </div>
+          <footer className="mt-8 pt-4 border-t border-slate-200/80 text-center text-[11px] text-slate-500 print:hidden">
+            <span className="font-bold text-slate-700">LOSARI DILMILTI V MAKASSAR</span>
+            <span className="mx-1.5">•</span>
+            <span>Layanan Online Surat &amp; Administrasi Registrasi Izin Cuti Dilmilti V Makassar</span>
+          </footer>
         </main>
       </div>
 
       {/* Compact Mobile Bottom Navigation Bar (< md) */}
-      <MobileBottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
+      <MobileBottomNav activeTab={activeTab} setActiveTab={handleNavigateTab} />
 
     </div>
   );

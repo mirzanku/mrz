@@ -837,9 +837,16 @@ export async function savePermohonanToServer(permohonan: PermohonanCuti): Promis
 /**
  * Update an existing Permohonan Cuti on persistent server storage (status, approvals, audit trail, cancellations).
  */
-export async function updatePermohonanOnServer(permohonan: PermohonanCuti): Promise<SavePermohonanResult> {
+export async function updatePermohonanOnServer(
+  permohonan: PermohonanCuti,
+  actor?: { id?: string; role?: string }
+): Promise<SavePermohonanResult> {
   const config = getDbSyncConfig();
   const errors: string[] = [];
+
+  const actorHeaders: Record<string, string> = {};
+  if (actor?.id) actorHeaders['X-User-Id'] = actor.id;
+  if (actor?.role) actorHeaders['X-User-Role'] = actor.role;
 
   const serverRes = await safeFetchJson(
     '/api/storage/permohonan/update',
@@ -847,7 +854,8 @@ export async function updatePermohonanOnServer(permohonan: PermohonanCuti): Prom
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Accept': 'application/json'
+        'Accept': 'application/json',
+        ...actorHeaders
       },
       body: JSON.stringify({ permohonan })
     },
@@ -912,6 +920,52 @@ export async function updatePermohonanOnServer(permohonan: PermohonanCuti): Prom
     success: false,
     message: `Gagal memperbarui data permohonan di server: ${errors.join(' | ')}`
   };
+}
+
+/**
+ * Authoritative consolidated cancellation / void / archive endpoint on server.
+ * Enforces per-role state machine, non-empty reason, terminal locks, and halts active Fonnte notifications.
+ */
+export async function cancelPermohonanOnServer(params: {
+  permohonanId: string;
+  actionType: string;
+  reason: string;
+  permohonan: PermohonanCuti;
+  actor: { id: string; role: string; nama?: string };
+  targetStatus?: string;
+}): Promise<SavePermohonanResult> {
+  const serverRes = await safeFetchJson(
+    '/api/storage/permohonan/cancel',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'X-User-Id': params.actor.id,
+        'X-User-Role': params.actor.role
+      },
+      body: JSON.stringify({
+        permohonanId: params.permohonanId,
+        actionType: params.actionType,
+        reason: params.reason,
+        targetStatus: params.targetStatus,
+        permohonan: params.permohonan
+      })
+    },
+    5000
+  );
+
+  if (serverRes.ok && serverRes.data?.success === true) {
+    return {
+      success: true,
+      backend: serverRes.data.backend || 'SERVER_STORE',
+      permohonan: serverRes.data.permohonan || params.permohonan,
+      savedAt: serverRes.data.savedAt || new Date().toISOString(),
+      message: serverRes.data.message || 'Status pembatalan permohonan tersimpan di server.'
+    };
+  }
+
+  return updatePermohonanOnServer(params.permohonan, params.actor);
 }
 
 /**

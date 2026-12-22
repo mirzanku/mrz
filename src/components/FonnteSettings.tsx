@@ -8,6 +8,7 @@ import {
   sendFonnteTestMessage
 } from '../services/fonnteService';
 import { isValidWhatsAppNumber, normalizeWhatsAppNumber } from '../utils/phoneUtils';
+import { formatDateTimeWita, formatSatkerDisplayName } from '../utils/fonnteFormatting';
 import {
   MessageSquare,
   Save,
@@ -26,24 +27,26 @@ import {
 } from 'lucide-react';
 
 const EVENT_META: Array<{ key: FonnteEventKey; label: string; desc: string }> = [
-  { key: 'PENGAJUAN_BARU', label: 'Pengajuan Baru', desc: 'Kirim ke HR, pemohon, dan Plh saat cuti baru diajukan.' },
-  { key: 'VERIFIKASI_HR', label: 'Verifikasi HR', desc: 'Kirim ke pemohon dan atasan langsung/Kadilmilti setelah verifikasi HR.' },
-  { key: 'PERTIMBANGAN_ATASAN', label: 'Pertimbangan / Penangguhan Atasan', desc: 'Kirim ke pemohon dan Kadilmilti saat atasan memberi pertimbangan atau usulan tangguh.' },
-  { key: 'KEPUTUSAN_KADILMILTI', label: 'Keputusan Kadilmilti', desc: 'Kirim ke pemohon saat keputusan final (setuju/tangguh/tolak) disahkan.' },
-  { key: 'PEMBATALAN_PENCABUTAN', label: 'Pembatalan / Pencabutan', desc: 'Kirim ke pemohon/pejabat terkait saat pembatalan atau pencabutan resmi.' },
-  { key: 'KONFIRMASI_PLH', label: 'Konfirmasi Plh', desc: 'Kirim ke pemohon atau Plh saat penunjukan dan respon kesediaan Plh.' }
+  { key: 'PENGAJUAN_BARU', label: 'Pengajuan Baru', desc: 'SUBMITTED: kirim ke petugas HR berwenang + konfirmasi Pemohon (belum ke Atasan/Kadilmilti).' },
+  { key: 'VERIFIKASI_HR', label: 'Verifikasi HR', desc: 'HR_APPROVED ke Atasan Langsung + update status Pemohon; HR_REJECTED ke Pemohon saja.' },
+  { key: 'PERTIMBANGAN_ATASAN', label: 'Pertimbangan / Penangguhan Atasan', desc: 'SUPERVISOR_APPROVED ke Pejabat Berwenang/Plh + update status Pemohon; DEFERRED/REJECTED ke Pemohon, arsip HR, dan rujukan Pejabat Berwenang.' },
+  { key: 'KEPUTUSAN_KADILMILTI', label: 'Keputusan Kadilmilti', desc: 'FINAL_DECISION: kirim keputusan final ke Pemohon + tembusan rekap ke HR dan Atasan Langsung.' },
+  { key: 'PEMBATALAN_PENCABUTAN', label: 'Pembatalan / Pencabutan', desc: 'CANCELLED / REVOKED: kirim ke Pemohon, HR, Atasan Langsung, dan Pejabat Berwenang terkait.' },
+  { key: 'KONFIRMASI_PLH', label: 'Konfirmasi Plh', desc: 'PLH_ASSIGNED ke Plh tugas yang ditunjuk; PLH_RESPONDED ke Pemohon saat Plh merespon.' }
 ];
 
 const TEMPLATE_VARS = [
-  '{nama}',
-  '{nomor_surat}',
-  '{jenis_cuti}',
-  '{tanggal_mulai}',
-  '{tanggal_selesai}',
-  '{jumlah_hari}',
-  '{status}',
-  '{pejabat}',
-  '{catatan}'
+  '{{nama_pemohon}}',
+  '{{nama_satker}}',
+  '{{jenis_cuti}}',
+  '{{jumlah_hari}}',
+  '{{tgl_mulai}}',
+  '{{tgl_selesai}}',
+  '{{status_terbaru}}',
+  '{{catatan_singkat}}',
+  '{{id_pengajuan}}',
+  '{{app_base_url}}',
+  '{{tautan_aplikasi}}'
 ];
 
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
@@ -51,7 +54,8 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   failed: { label: 'GAGAL', cls: 'bg-rose-100 text-rose-800 border-rose-300' },
   skipped_missing_phone: { label: 'NO. HP KOSONG', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
   skipped_disabled: { label: 'NONAKTIF', cls: 'bg-slate-100 text-slate-700 border-slate-300' },
-  skipped_duplicate: { label: 'DUPLIKAT DICEGAH', cls: 'bg-sky-100 text-sky-800 border-sky-300' }
+  skipped_duplicate: { label: 'DUPLIKAT DICEGAH', cls: 'bg-sky-100 text-sky-800 border-sky-300' },
+  skipped_policy_blocked: { label: 'DIBLOKIR ANTI-BROADCAST', cls: 'bg-rose-100 text-rose-900 border-rose-300' }
 };
 
 export const FonnteSettings: React.FC = () => {
@@ -98,13 +102,16 @@ export const FonnteSettings: React.FC = () => {
     rawResponse?: string;
   } | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [logsError, setLogsError] = useState<string | null>(null);
 
   const loadConfig = useCallback(async () => {
     setIsLoading(true);
+    setSaveFeedback(null);
+    setLogsError(null);
     const res = await fetchFonnteConfig(currentUser.role);
     if (res.success && res.config) {
       setConfig(res.config);
-      setEnabled(res.config.enabled);
+      setEnabled(Boolean(res.config.enabled));
       setEndpoint(res.config.endpoint);
       setCountryCode(res.config.countryCode);
       setDelay(res.config.delay);
@@ -113,6 +120,7 @@ export const FonnteSettings: React.FC = () => {
       setLogs(res.logs || []);
       setApiTokenInput('');
     } else {
+      setConfig(null);
       setSaveFeedback({ type: 'error', text: res.message || 'Gagal memuat konfigurasi Fonnte.' });
     }
     setIsLoading(false);
@@ -124,9 +132,12 @@ export const FonnteSettings: React.FC = () => {
 
   const handleRefreshLogs = async () => {
     setIsRefreshingLogs(true);
+    setLogsError(null);
     const res = await fetchFonnteLogs(currentUser.role, 50);
     if (res.success) {
       setLogs(res.logs);
+    } else {
+      setLogsError(res.message || 'Gagal memuat log pengiriman WhatsApp.');
     }
     setIsRefreshingLogs(false);
   };
@@ -147,6 +158,12 @@ export const FonnteSettings: React.FC = () => {
       });
       if (res.success && res.config) {
         setConfig(res.config);
+        setEnabled(Boolean(res.config.enabled));
+        setEndpoint(res.config.endpoint);
+        setCountryCode(res.config.countryCode);
+        setDelay(res.config.delay);
+        setEvents(res.config.events);
+        setTemplates(res.config.templates);
         setApiTokenInput('');
         setSaveFeedback({ type: 'success', text: res.message });
       } else {
@@ -170,7 +187,8 @@ export const FonnteSettings: React.FC = () => {
 
     setIsTesting(true);
     try {
-      const res = await sendFonnteTestMessage(currentUser.role, normalized);
+      const satkerLabel = formatSatkerDisplayName(currentUser.satkerId, currentUser.unitBagian);
+      const res = await sendFonnteTestMessage(currentUser.role, normalized, undefined, satkerLabel);
       setTestFeedback({
         type: res.success ? 'success' : 'error',
         text: res.message,
@@ -220,30 +238,47 @@ export const FonnteSettings: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
             <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold border ${
-              enabled && config?.hasToken
+              config?.enabled && config?.hasToken
                 ? 'bg-emerald-500/20 border-emerald-300/60 text-emerald-100'
                 : 'bg-amber-500/20 border-amber-300/60 text-amber-100'
             }`}>
               <ShieldCheck className="w-3.5 h-3.5" />
-              {enabled && config?.hasToken ? 'Gateway Aktif' : 'Standby / Nonaktif'}
+              {config?.enabled && config?.hasToken ? 'Gateway Aktif' : 'Standby / Nonaktif'}
             </span>
+            {config !== null && enabled !== config.enabled && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-bold border bg-white/15 border-white/30 text-amber-100">
+                Belum disimpan
+              </span>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Save Feedback */}
+      {/* Save / Load Feedback */}
       {saveFeedback && (
-        <div className={`p-3.5 rounded-xl border text-xs font-semibold flex items-start gap-2.5 ${
+        <div className={`p-3.5 rounded-xl border text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
           saveFeedback.type === 'success'
             ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
             : 'bg-rose-50 border-rose-200 text-rose-800'
         }`}>
-          {saveFeedback.type === 'success'
-            ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-            : <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />}
-          <span>{saveFeedback.text}</span>
+          <div className="flex items-start gap-2.5">
+            {saveFeedback.type === 'success'
+              ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              : <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />}
+            <span className="break-words">{saveFeedback.text}</span>
+          </div>
+          {saveFeedback.type === 'error' && (
+            <button
+              type="button"
+              onClick={loadConfig}
+              className="px-3 py-1.5 bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-lg text-[11px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer self-start sm:self-auto"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Coba Muat Ulang
+            </button>
+          )}
         </div>
       )}
 
@@ -418,6 +453,9 @@ export const FonnteSettings: React.FC = () => {
                 </button>
               ))}
             </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Seluruh tanggal otomatis diformat <code className="bg-slate-100 px-1 py-0.5 rounded">DD-MM-YYYY</code> zona waktu WITA (<code className="bg-slate-100 px-1 py-0.5 rounded">Asia/Makassar</code>) dengan awalan <code className="bg-slate-100 px-1 py-0.5 rounded">[LOSARI DILMILTI V MAKASSAR]</code>. Tautan proses (<code className="bg-slate-100 px-1 py-0.5 rounded">/verifikasi/</code>, <code className="bg-slate-100 px-1 py-0.5 rounded">/pertimbangan/</code>, <code className="bg-slate-100 px-1 py-0.5 rounded">/keputusan/</code>) hanya dikirimkan ke pemroses aktif dan tidak pernah dikirim ke Pemohon.
+            </p>
           </div>
 
           <div className="pt-2 flex flex-col sm:flex-row sm:justify-end">
@@ -518,6 +556,13 @@ export const FonnteSettings: React.FC = () => {
           </button>
         </div>
 
+        {logsError && (
+          <div className="mx-4 mt-4 p-3 rounded-xl border bg-rose-50 border-rose-200 text-rose-800 text-xs font-semibold flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span className="break-words">{logsError}</span>
+          </div>
+        )}
+
         {logs.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
             Belum ada riwayat pengiriman notifikasi WhatsApp Fonnte.
@@ -532,25 +577,60 @@ export const FonnteSettings: React.FC = () => {
                   <div key={log.id} className="p-4 space-y-2 text-xs">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-bold text-slate-900 truncate">{log.recipientName || '-'}</div>
-                        <div className="text-[10px] text-slate-500 font-mono">{log.event} • {log.targetPhoneMasked}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-900 truncate">{log.recipientName || '-'}</span>
+                          {log.recipientRole && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[9px] font-bold">
+                              {log.recipientRole}
+                            </span>
+                          )}
+                          {(log.hrScope || log.satkerId) && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-mono text-[9px] font-semibold">
+                              {[log.hrScope, log.satkerId && log.satkerId !== log.hrScope ? log.satkerId : ''].filter(Boolean).join(' • ')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-500 font-mono mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span>{log.event}</span>
+                          {log.stage && log.stage !== log.event && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[9px] font-bold">
+                              {log.stage}
+                            </span>
+                          )}
+                          <span>• {log.event === 'TEST_ADMIN' && log.targetPhoneNormalized ? log.targetPhoneNormalized : log.targetPhoneMasked}</span>
+                        </div>
                       </div>
                       <span className={`shrink-0 text-[9px] font-bold px-2 py-0.5 rounded border ${badge.cls}`}>
                         {badge.label}
                       </span>
                     </div>
-                    <div className="text-[10px] text-slate-500">
-                      {new Date(log.timestamp).toLocaleString('id-ID')}
-                      {log.nomorSurat ? ` • ${log.nomorSurat}` : ''}
+                    <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                      <span>{log.timestampDisplayWita || formatDateTimeWita(log.timestamp)}</span>
+                      {log.nomorSurat ? <span>• {log.nomorSurat}</span> : null}
+                      {log.tanggalCuti ? <span className="font-mono">• {log.tanggalCuti}</span> : null}
+                      {log.appLinkAttached && (
+                        <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold text-[9px]">
+                          + Link Proses
+                        </span>
+                      )}
                     </div>
-                    {(log.errorMessage || log.rawResponse) && (
+                    {(log.skipReason || log.errorMessage || log.rawResponse) && (
                       <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-100 p-2 rounded-lg space-y-1">
-                        {log.errorMessage && <div>{log.errorMessage}</div>}
+                        {(log.skipReason || log.errorMessage) && <div>{log.skipReason || log.errorMessage}</div>}
+                        {log.idempotencyKey && (
+                          <div className="text-[10px] font-mono text-slate-500 break-all">
+                            Key: {log.idempotencyKey}
+                          </div>
+                        )}
                         {log.httpStatus !== undefined && (
                           <div className="text-[10px] font-mono text-slate-500">HTTP {log.httpStatus}</div>
                         )}
-                        {log.status === 'failed' && log.rawResponse && (
-                          <pre className="text-[10px] font-mono text-rose-800 whitespace-pre-wrap break-words bg-rose-50/70 p-1.5 rounded border border-rose-100">
+                        {(log.status === 'failed' || log.event === 'TEST_ADMIN') && log.rawResponse && (
+                          <pre className={`text-[10px] font-mono whitespace-pre-wrap break-words p-1.5 rounded border ${
+                            log.status === 'failed'
+                              ? 'text-rose-800 bg-rose-50/70 border-rose-100'
+                              : 'text-slate-700 bg-white border-slate-200'
+                          }`}>
                             {log.rawResponse}
                           </pre>
                         )}
@@ -566,9 +646,9 @@ export const FonnteSettings: React.FC = () => {
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 text-[10px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-200">
-                    <th className="p-3">Waktu</th>
-                    <th className="p-3">Event / No. Surat</th>
-                    <th className="p-3">Penerima &amp; WA</th>
+                    <th className="p-3">Waktu (WITA)</th>
+                    <th className="p-3">Event / Tahap &amp; No. Surat</th>
+                    <th className="p-3">Penerima, Peran &amp; WA</th>
                     <th className="p-3">Status</th>
                     <th className="p-3">Keterangan</th>
                   </tr>
@@ -579,30 +659,68 @@ export const FonnteSettings: React.FC = () => {
                     return (
                       <tr key={log.id} className="hover:bg-slate-50">
                         <td className="p-3 text-slate-600 whitespace-nowrap font-mono text-[11px]">
-                          {new Date(log.timestamp).toLocaleString('id-ID')}
+                          {log.timestampDisplayWita || formatDateTimeWita(log.timestamp)}
                         </td>
                         <td className="p-3">
-                          <div className="font-bold text-slate-800">{log.event}</div>
-                          {log.nomorSurat && <div className="text-[10px] text-slate-500 font-mono">{log.nomorSurat}</div>}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-slate-800">{log.event}</span>
+                            {log.stage && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-mono text-[10px] font-bold">
+                                {log.stage}
+                              </span>
+                            )}
+                          </div>
+                          {log.nomorSurat && <div className="text-[10px] text-slate-500 font-mono mt-0.5">{log.nomorSurat}</div>}
+                          {log.tanggalCuti && <div className="text-[10px] text-slate-500 font-mono">Cuti: {log.tanggalCuti}</div>}
                         </td>
                         <td className="p-3">
-                          <div className="font-semibold text-slate-900">{log.recipientName || '-'}</div>
-                          <div className="text-[10px] text-slate-500 font-mono">{log.targetPhoneMasked}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900">{log.recipientName || '-'}</span>
+                            {log.recipientRole && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[10px] font-bold">
+                                {log.recipientRole}
+                              </span>
+                            )}
+                            {(log.hrScope || log.satkerId) && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-mono text-[9px] font-semibold">
+                                {[log.hrScope, log.satkerId && log.satkerId !== log.hrScope ? log.satkerId : ''].filter(Boolean).join(' • ')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-mono mt-0.5">
+                            {log.event === 'TEST_ADMIN' && log.targetPhoneNormalized ? log.targetPhoneNormalized : log.targetPhoneMasked}
+                          </div>
                         </td>
                         <td className="p-3 whitespace-nowrap">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${badge.cls}`}>
-                            {badge.label}
-                          </span>
+                          <div className="flex flex-col items-start gap-1">
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${badge.cls}`}>
+                              {badge.label}
+                            </span>
+                            {log.appLinkAttached && (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold text-[9px]">
+                                + Link Proses
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="p-3 text-[11px] text-slate-600 max-w-xs break-words space-y-1">
-                          <div>{log.errorMessage || log.messagePreview || '-'}</div>
+                          <div>{log.skipReason || log.errorMessage || log.messagePreview || '-'}</div>
+                          {log.idempotencyKey && (
+                            <div className="text-[10px] font-mono text-slate-400 break-all">
+                              Key: {log.idempotencyKey}
+                            </div>
+                          )}
                           {log.httpStatus !== undefined && (
                             <span className="inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
                               HTTP {log.httpStatus}
                             </span>
                           )}
-                          {log.status === 'failed' && log.rawResponse && (
-                            <pre className="text-[10px] font-mono text-rose-800 whitespace-pre-wrap break-words bg-rose-50/70 p-1.5 rounded border border-rose-100 max-h-24 overflow-y-auto">
+                          {(log.status === 'failed' || log.event === 'TEST_ADMIN') && log.rawResponse && (
+                            <pre className={`text-[10px] font-mono whitespace-pre-wrap break-words p-1.5 rounded border max-h-24 overflow-y-auto ${
+                              log.status === 'failed'
+                                ? 'text-rose-800 bg-rose-50/70 border-rose-100'
+                                : 'text-slate-700 bg-slate-50 border-slate-200'
+                            }`}>
                               {log.rawResponse}
                             </pre>
                           )}

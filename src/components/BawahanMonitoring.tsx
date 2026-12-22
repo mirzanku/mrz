@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Users, Calendar, AlertCircle, CheckCircle, Clock, Shield, Search, Eye } from 'lucide-react';
-import { isPendingStatus, isOfficiallySuspended, getSubordinateHierarchy } from '../utils/approvalUtils';
+import { isPendingStatus, isOfficiallySuspended, isApprovedFinal, getSubordinateHierarchy } from '../utils/approvalUtils';
+import { isInactivePermohonan } from '../utils/cancellationStateMachine';
 import { computeAnnualLeaveBalance } from '../utils/leaveBalanceUtils';
 
 interface BawahanProps {
@@ -72,7 +73,8 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
           const subRequests = permohonanList.filter(p => p.pegawaiId === sub.id);
           const pendingSubRequests = subRequests.filter(p => isPendingStatus(p));
           const suspendedSubRequests = subRequests.filter(p => isOfficiallySuspended(p));
-          const activeApprovedLeaves = subRequests.filter(p => p.status === 'DISETUJUI' || p.status === 'DISETUJUI_DENGAN_PERUBAHAN');
+          const activeApprovedLeaves = subRequests.filter(p => isApprovedFinal(p));
+          const activePlhRequest = subRequests.find(p => !isInactivePermohonan(p) && Boolean(p.plhNama));
           const subBalance = computeAnnualLeaveBalance(sub.kuotaCuti);
           const sisaKuota = subBalance.sisaTotal;
 
@@ -149,12 +151,12 @@ export const BawahanMonitoring: React.FC<BawahanProps> = ({ setSelectedPermohona
                     </div>
                   )}
 
-                  {subRequests.length > 0 && subRequests[0].plhNama && (
+                  {activePlhRequest && activePlhRequest.plhNama && (
                     <div className="p-2 bg-amber-50/60 rounded-xl border border-amber-200/60 text-[11px]">
                       <span className="text-slate-500 font-medium">Pelaksana Harian (Plh): </span>
-                      <strong className="text-amber-900">{subRequests[0].plhNama}</strong>
+                      <strong className="text-amber-900">{activePlhRequest.plhNama}</strong>
                       <span className="text-[10px] block font-semibold text-emerald-700">
-                        {subRequests[0].plhPersetujuan?.disetujui ? '✓ Plh Bersedia' : '⏳ Menunggu Konfirmasi Plh'}
+                        {activePlhRequest.plhPersetujuan?.disetujui ? '✓ Plh Bersedia' : '⏳ Menunggu Konfirmasi Plh'}
                       </span>
                     </div>
                   )}

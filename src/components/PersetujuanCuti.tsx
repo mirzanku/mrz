@@ -18,17 +18,25 @@ import {
   getReadableStatusLabel,
   getSubordinateHierarchy
 } from '../utils/approvalUtils';
-import { CheckSquare, ShieldCheck, Clock, UserCheck, Users, Send, CheckCircle2, Filter, AlertTriangle, Info, History, Ban, RotateCcw, Edit3, X, ArrowLeft } from 'lucide-react';
+import {
+  buildCancellationSummary,
+  isInactivePermohonan,
+  resolveLifecycleStatus
+} from '../utils/cancellationStateMachine';
+import { DeepLinkStage } from '../utils/deepLink';
+import { CheckSquare, ShieldCheck, Clock, UserCheck, Users, Send, CheckCircle2, Filter, AlertTriangle, Info, History, Ban, RotateCcw, Edit3, X, ArrowLeft, Link2, Archive } from 'lucide-react';
 
 interface PersetujuanCutiProps {
   initialSelectedId?: string;
+  deepLinkStage?: DeepLinkStage;
 }
 
-export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelectedId }) => {
+export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelectedId, deepLinkStage }) => {
   const { 
     currentUser, 
     permohonanList, 
     pegawaiList,
+    syncPermohonanFromServer,
     processPlhApproval,
     processHrVerification, 
     processAtasanLangsungApproval, 
@@ -37,6 +45,7 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
     hrAdminCancelOrCorrect,
     atasanRecommendCancellation,
     kadilmiltiRevokePermohonan,
+    voidOrArchivePermohonan,
     isCurrentUserPlhKadilmilti,
     isCurrentUserPlhWakadilmilti,
     isCurrentUserPlhAtasanLangsung
@@ -56,6 +65,8 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
   const [atasanCancelReason, setAtasanCancelReason] = useState('');
   const [revokeResult, setRevokeResult] = useState<'DIBATALKAN' | 'DITANGGUHKAN'>('DIBATALKAN');
   const [revokeReason, setRevokeReason] = useState('');
+  const [adminLifecycleTarget, setAdminLifecycleTarget] = useState<'VOID' | 'ARCHIVED'>('VOID');
+  const [adminLifecycleReason, setAdminLifecycleReason] = useState('');
 
   // Role authority check
   const isUserHr = isHrRole(currentUser.role);
@@ -63,7 +74,7 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
   const isHighLevelRole = currentUser.role === 'ADMIN' || isUserHr || isUserKadilmilti;
 
   // Filter scope state
-  const [filterScope, setFilterScope] = useState<'PENDING_MY_LEVEL' | 'DIRECT_SUBORDINATES' | 'SUBORDINATES_AND_ME' | 'MY_OWN' | 'ALL'>('PENDING_MY_LEVEL');
+  const [filterScope, setFilterScope] = useState<'PENDING_MY_LEVEL' | 'DIRECT_SUBORDINATES' | 'SUBORDINATES_AND_ME' | 'MY_OWN' | 'NON_AKTIF' | 'ALL'>('PENDING_MY_LEVEL');
 
   // Recursive subordinate hierarchy of current user (direct + subordinates of direct subordinates, excluding self)
   const subordinateHierarchy = getSubordinateHierarchy(currentUser.id, pegawaiList);
@@ -98,6 +109,14 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
   // 4. Own requests only
   const myOwnRequests = permohonanList.filter(p => p.pegawaiId === currentUser.id);
 
+  // 5. Inactive / Cancelled / Void / Archived requests
+  const scopedBaseForInactive = isHighLevelRole
+    ? permohonanList
+    : myRecursiveSubordinateIds.length > 0
+    ? subordinatesAndMeRequests
+    : myOwnRequests;
+  const inactiveRequests = scopedBaseForInactive.filter(p => isInactivePermohonan(p));
+
   // Active display list based on active filter scope
   let displayList: PermohonanCuti[] = [];
   if (filterScope === 'PENDING_MY_LEVEL') {
@@ -108,6 +127,8 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
     displayList = subordinatesAndMeRequests;
   } else if (filterScope === 'MY_OWN') {
     displayList = myOwnRequests;
+  } else if (filterScope === 'NON_AKTIF') {
+    displayList = inactiveRequests;
   } else {
     displayList = isHighLevelRole || myRecursiveSubordinateIds.length > 0
       ? permohonanList
@@ -118,6 +139,9 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
   const currentActive = selectedRequest
     ? permohonanList.find(p => p.id === selectedRequest.id) || selectedRequest
     : displayList[0] || null;
+  const currentLifecycle = resolveLifecycleStatus(currentActive);
+  const isCurrentInactive = isInactivePermohonan(currentActive);
+  const currentCancellationSummary = isCurrentInactive ? buildCancellationSummary(currentActive) : null;
 
   // Sync default decision dropdown when switching active request
   useEffect(() => {
@@ -132,18 +156,44 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
     setHrReason('');
     setAtasanCancelReason('');
     setRevokeReason('');
+    setAdminLifecycleReason('');
+    setAdminLifecycleTarget(isInactivePermohonan(currentActive) ? 'ARCHIVED' : 'VOID');
     setHrMode(isApprovedFinal(currentActive) ? 'KOREKSI_CATATAN' : 'BATALKAN');
   }, [currentActive?.id]);
 
-  // Select request automatically when navigated from notification center/bell/toast
+  const syncedDeepLinkIdRef = React.useRef<string>('');
+  const [deepLinkNotFound, setDeepLinkNotFound] = useState(false);
+
+  // Select request automatically when navigated from WA deep-link, notification center, bell, or toast
   useEffect(() => {
-    if (!initialSelectedId) return;
-    const matched = permohonanList.find(p => p.id === initialSelectedId);
+    if (!initialSelectedId) {
+      setDeepLinkNotFound(false);
+      return;
+    }
+    const matched = permohonanList.find(
+      p => p.id === initialSelectedId || p.nomorSurat === initialSelectedId
+    );
     if (matched) {
+      setDeepLinkNotFound(false);
       setSelectedRequest(matched);
       setMobileView('DETAIL');
+      const isInPending = pendingMyLevelList.some(p => p.id === matched.id);
+      if (!isInPending) {
+        setFilterScope('ALL');
+      }
+      return;
     }
-  }, [initialSelectedId, permohonanList]);
+    if (syncedDeepLinkIdRef.current !== initialSelectedId) {
+      syncedDeepLinkIdRef.current = initialSelectedId;
+      syncPermohonanFromServer(true)
+        .then(() => {
+          setDeepLinkNotFound(true);
+        })
+        .catch(() => {
+          setDeepLinkNotFound(true);
+        });
+    }
+  }, [initialSelectedId, permohonanList, pendingMyLevelList, syncPermohonanFromServer]);
 
   // Helper: Get supervisor name of applicant
   const getAtasanNama = (pegawaiId: string) => {
@@ -209,6 +259,36 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
 
   return (
     <div className="space-y-6">
+      {initialSelectedId && deepLinkNotFound && !permohonanList.some(p => p.id === initialSelectedId || p.nomorSurat === initialSelectedId) && (
+        <div className="p-4 sm:p-5 rounded-2xl border bg-amber-50 border-amber-300 text-amber-950 text-xs space-y-2 shadow-xs">
+          <div className="flex items-center gap-2 font-bold text-sm text-amber-900">
+            <AlertTriangle className="w-5 h-5 shrink-0 text-amber-600" />
+            <span>ID Cuti Tidak Aktif atau Tidak Ditemukan</span>
+          </div>
+          <p className="text-xs text-amber-900 leading-relaxed">
+            Permohonan dengan ID <code className="font-mono font-bold bg-white/80 px-1.5 py-0.5 rounded border border-amber-200">{initialSelectedId}</code> tidak ditemukan pada server, belum pernah diterbitkan secara sah, atau telah dinonaktifkan. Seluruh aksi persetujuan diblokir.
+          </p>
+        </div>
+      )}
+
+      {deepLinkStage && currentActive && (currentActive.id === initialSelectedId || currentActive.nomorSurat === initialSelectedId) && (
+        <div className={`px-4 py-2.5 rounded-xl border text-xs flex items-center gap-2 ${
+          isCurrentInactive
+            ? 'bg-rose-50 border-rose-300 text-rose-900'
+            : 'bg-sky-50 border-sky-200 text-sky-900'
+        }`}>
+          <Link2 className={`w-4 h-4 shrink-0 ${isCurrentInactive ? 'text-rose-700' : 'text-sky-700'}`} />
+          <span>
+            Dibuka melalui tautan langsung{' '}
+            <strong className="uppercase">{deepLinkStage}</strong> untuk berkas{' '}
+            <code className="font-mono font-bold text-[#023e8a]">{currentActive.id}</code>
+            {isCurrentInactive && (
+              <> — <strong className="text-rose-800 uppercase">Status Non-Aktif ({currentCancellationSummary?.badgeText}) — Aksi Persetujuan Terkunci</strong></>
+            )}.
+          </span>
+        </div>
+      )}
+
       {actionFeedback && (
         <div
           className={`px-4 py-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
@@ -340,6 +420,18 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
                 <span className="font-mono text-[10px]">{myOwnRequests.length}</span>
               </button>
 
+              <button
+                onClick={() => setFilterScope('NON_AKTIF')}
+                className={`w-full px-3 py-1.5 rounded-lg text-left font-bold flex items-center justify-between transition text-[11px] cursor-pointer ${
+                  filterScope === 'NON_AKTIF'
+                    ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <span>🚫 Dibatalkan / Non-Aktif</span>
+                <span className="font-mono text-[10px]">{inactiveRequests.length}</span>
+              </button>
+
               {isHighLevelRole && (
                 <button
                   onClick={() => setFilterScope('ALL')}
@@ -409,7 +501,9 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
                         {(item.jenisCuti || '').replace('CUTI_', '')} ({item.jumlahHari} hr)
                       </span>
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded text-right ${
-                        isAtasanProposedSuspension(item)
+                        isInactivePermohonan(item)
+                          ? 'text-slate-700 bg-slate-200 border border-slate-300'
+                          : isAtasanProposedSuspension(item)
                           ? 'text-orange-800 bg-orange-100 border border-orange-300'
                           : item.status === 'DISETUJUI' || item.status === 'DISETUJUI_DENGAN_PERUBAHAN'
                           ? 'text-emerald-800 bg-emerald-100'
@@ -470,7 +564,43 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
 
               {/* Request Details */}
               <div className="p-6 space-y-6">
-                
+
+                {isCurrentInactive && currentCancellationSummary && (
+                  <div className="p-4 sm:p-5 rounded-2xl border-2 border-rose-300 bg-rose-50 text-rose-950 space-y-2.5 shadow-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-bold text-sm text-rose-900">
+                        <Ban className="w-5 h-5 text-rose-700 shrink-0" />
+                        <span>{currentCancellationSummary.title}</span>
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black tracking-wide bg-rose-700 text-white">
+                        {currentCancellationSummary.badgeText}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-white/80 p-3 rounded-xl border border-rose-200">
+                      <div>
+                        <span className="text-rose-700 font-semibold block text-[11px]">Diproses / Dibatalkan Oleh</span>
+                        <strong className="text-slate-900">{currentCancellationSummary.olehNama}</strong> ({currentCancellationSummary.olehRole})
+                      </div>
+                      <div>
+                        <span className="text-rose-700 font-semibold block text-[11px]">Waktu Penetapan (WITA)</span>
+                        <strong className="font-mono text-slate-900">{currentCancellationSummary.waktuWita}</strong>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <span className="text-rose-700 font-semibold block text-[11px]">Alasan Pembatalan / Penonaktifan</span>
+                        <p className="text-slate-900 font-medium">"{currentCancellationSummary.alasan}"</p>
+                      </div>
+                      <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-rose-100">
+                        <span className="text-[11px] font-semibold text-emerald-800">
+                          ✓ {currentCancellationSummary.dampakKuota}
+                        </span>
+                        <span className="text-[11px] font-bold text-rose-800">
+                          🔒 Seluruh aksi verifikasi, pertimbangan, keputusan, &amp; Plh dinonaktifkan.
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
                   <div>
                     <span className="text-slate-400 block font-medium">Jenis Cuti</span>
@@ -636,8 +766,8 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
                   </div>
                 </div>
 
-                {/* Special Plh Response Section if logged in as Plh */}
-                {currentActive.plhPegawaiId === currentUser.id && (
+                {/* Special Plh Response Section if logged in as Plh (Strictly hidden for inactive IDs) */}
+                {!isCurrentInactive && currentActive.plhPegawaiId === currentUser.id && (
                   <div className="p-4 bg-indigo-950 text-white rounded-xl space-y-3 border border-indigo-700 shadow-lg">
                     <h4 className="font-bold text-xs uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
                       <UserCheck className="w-4 h-4 text-indigo-400" />
@@ -818,9 +948,9 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
                       </p>
                     )}
 
-                    {currentActive.status === 'DIBATALKAN' && (
+                    {isCurrentInactive && (
                       <p className="text-xs text-rose-300 leading-relaxed font-bold">
-                        🚫 <strong>Permohonan Dibatalkan</strong>: {currentActive.alasanBatal || 'Permohonan telah dibatalkan.'}
+                        🚫 <strong>ID Cuti Non-Aktif ({currentCancellationSummary?.badgeText || 'CANCELLED'})</strong>: {currentCancellationSummary?.alasan || currentActive.alasanBatal || 'Permohonan telah dibatalkan.'} — Seluruh proses persetujuan dihentikan.
                       </p>
                     )}
                   </div>
@@ -962,7 +1092,7 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
                 )}
 
                 {/* HR / Admin: Koreksi atau Pembatalan Administratif */}
-                {(isUserHr || currentUser.role === 'ADMIN') && currentActive.status !== 'DIBATALKAN' && (
+                {!isCurrentInactive && (isUserHr || currentUser.role === 'ADMIN') && (
                   <div className="p-4 bg-slate-50 border border-slate-300 rounded-xl space-y-2.5 text-xs">
                     <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
                       <Edit3 className="w-4 h-4 text-[#023e8a]" />
@@ -1007,7 +1137,8 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
                 )}
 
                 {/* Kadilmilti / Plh Kadilmilti / Admin: Pencabutan / Pembatalan / Penangguhan Resmi */}
-                {(isUserKadilmilti || isCurrentUserPlhKadilmilti || currentUser.role === 'ADMIN') &&
+                {!isCurrentInactive &&
+                  (isUserKadilmilti || isCurrentUserPlhKadilmilti || currentUser.role === 'ADMIN') &&
                   (isApprovedFinal(currentActive) || hasActiveCancellationRequest(currentActive) || isAwaitingKadilmilti(currentActive)) && (
                   <div className="p-4 bg-rose-950/95 text-white border border-rose-700 rounded-xl space-y-2.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1049,6 +1180,55 @@ export const PersetujuanCuti: React.FC<PersetujuanCutiProps> = ({ initialSelecte
                         className="px-4 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-[11px] transition cursor-pointer"
                       >
                         Terapkan Pencabutan Resmi
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Administrator: Penetapan Status Non-Aktif Terstandar (VOID / ARCHIVED) */}
+                {currentUser.role === 'ADMIN' && currentLifecycle !== 'ARCHIVED' && (
+                  <div className="p-4 bg-slate-900 text-white border border-slate-700 rounded-xl space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-amber-300 flex items-center gap-1.5">
+                        <Archive className="w-4 h-4 text-amber-300" />
+                        Penetapan Status Non-Aktif Sistem (Administrator)
+                      </h4>
+                      <span className="text-[10px] font-mono bg-slate-800 text-slate-200 px-2 py-0.5 rounded border border-slate-700">
+                        Saat ini: {currentLifecycle}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <select
+                        value={isCurrentInactive ? 'ARCHIVED' : adminLifecycleTarget}
+                        onChange={e => setAdminLifecycleTarget(e.target.value as 'VOID' | 'ARCHIVED')}
+                        className="px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs font-bold text-amber-300 focus:outline-none"
+                      >
+                        {!isCurrentInactive && <option value="VOID">Tetapkan: VOID (Dibatalkan Sistem)</option>}
+                        <option value="ARCHIVED">Tetapkan: ARCHIVED (Diarsipkan)</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={adminLifecycleReason}
+                        onChange={e => setAdminLifecycleReason(e.target.value)}
+                        placeholder="Alasan penetapan VOID / ARCHIVED (wajib)..."
+                        className="sm:col-span-2 px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10.5px] text-slate-300">
+                        Menghentikan notifikasi WA lanjutan &amp; merekonsiliasi kuota FIFO jika terpotong.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = isCurrentInactive ? 'ARCHIVED' : adminLifecycleTarget;
+                          const res = voidOrArchivePermohonan(currentActive.id, target, adminLifecycleReason);
+                          setActionFeedback({ type: res.success ? 'success' : 'error', text: res.message });
+                          if (res.success) setAdminLifecycleReason('');
+                        }}
+                        className="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-[11px] transition cursor-pointer shrink-0"
+                      >
+                        Simpan Status {isCurrentInactive ? 'ARCHIVED' : adminLifecycleTarget}
                       </button>
                     </div>
                   </div>

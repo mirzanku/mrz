@@ -210,14 +210,22 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
           <span>Keluar / Logout</span>
         </button>
 
-        <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-[11px] text-slate-600 space-y-1">
-          <div className="font-bold text-slate-800 flex items-center gap-1.5">
-            <Building2 className="w-3.5 h-3.5 text-[#023e8a]" />
-            Pengadilan Militer Tinggi V
+        <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-[11px] text-slate-600 flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 p-0.5 shrink-0 overflow-hidden flex items-center justify-center shadow-2xs">
+            <img
+              src="/assets/aistudio/losari_4411eacb.webp"
+              alt="Ikon LOSARI Dilmilti V Makassar"
+              className="w-full h-full object-contain rounded"
+            />
           </div>
-          <p className="text-[10px] leading-tight text-slate-500">
-            Sistem Cuti Hirarki Militer & PNS V.2.0 • XAMPP PHP Ready
-          </p>
+          <div className="min-w-0 space-y-0.5">
+            <div className="font-bold text-slate-800 truncate">
+              LOSARI DILMILTI V MAKASSAR
+            </div>
+            <p className="text-[10px] leading-tight text-slate-500">
+              Layanan Online Surat &amp; Administrasi Registrasi Izin Cuti Dilmilti V Makassar
+            </p>
+          </div>
         </div>
       </div>
     </aside>

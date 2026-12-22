@@ -1,12 +1,20 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { ShieldCheck, Lock, User, KeyRound, AlertCircle, ShieldAlert } from 'lucide-react';
+import { parseDeepLinkLocation } from '../utils/deepLink';
+import { ShieldCheck, Lock, User, KeyRound, AlertCircle, ShieldAlert, Link2 } from 'lucide-react';
 
-export const LoginScreen: React.FC = () => {
+interface LoginScreenProps {
+  pendingRedirectPath?: string;
+}
+
+export const LoginScreen: React.FC<LoginScreenProps> = ({ pendingRedirectPath }) => {
   const { pegawaiList, setCurrentUser } = useApp();
   const [nipNrp, setNipNrp] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const parsedRedirect = pendingRedirectPath
+    ? parseDeepLinkLocation(pendingRedirectPath.split('?')[0], pendingRedirectPath.includes('?') ? `?${pendingRedirectPath.split('?')[1]}` : '')
+    : null;
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,16 +58,25 @@ export const LoginScreen: React.FC = () => {
         {/* Left Side: Branding & Info */}
         <div className="lg:col-span-5 p-8 bg-gradient-to-br from-[#023e8a] to-[#011d47] border-r border-slate-200 flex flex-col justify-between text-white">
           <div>
-            <div className="inline-flex items-center gap-2.5 bg-amber-400/20 border border-amber-400/40 px-3.5 py-1.5 rounded-full text-amber-300 text-xs font-bold uppercase tracking-wider mb-6 shadow-xs">
-              <ShieldCheck className="w-4 h-4 text-amber-300" />
-              <span>Sistem Resmi Mahkamah Agung RI</span>
+            <div className="flex flex-wrap items-center gap-3.5 mb-5">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-white p-1 shadow-xl border border-white/30 shrink-0 overflow-hidden flex items-center justify-center">
+                <img
+                  src="/assets/aistudio/losari_4411eacb.webp"
+                  alt="Ikon Aplikasi LOSARI DILMILTI V MAKASSAR"
+                  className="w-full h-full object-contain rounded-xl"
+                />
+              </div>
+              <div className="inline-flex items-center gap-2 bg-amber-400/20 border border-amber-400/40 px-3 py-1.5 rounded-full text-amber-300 text-[11px] font-bold uppercase tracking-wider shadow-xs">
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>Sistem Resmi Mahkamah Agung RI</span>
+              </div>
             </div>
             
             <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight leading-tight">
-              PENGADILAN MILITER TINGGI V MAKASSAR
+              LOSARI DILMILTI V MAKASSAR
             </h1>
-            <p className="text-sm font-semibold text-amber-300 mt-1">
-              Sistem Informasi Manajemen Cuti Pegawai (E-Cuti)
+            <p className="text-sm font-semibold text-amber-300 mt-1.5 leading-snug">
+              Layanan Online Surat &amp; Administrasi Registrasi Izin Cuti Dilmilti V Makassar
             </p>
             <p className="text-xs text-slate-200 mt-3 leading-relaxed">
               Platform administrasi terpadu permohonan, verifikasi, pertimbangan, dan penetapan cuti bagi Hakim Militer dan ASN di lingkungan Pengadilan Militer Tinggi V Makassar serta Pengadilan Militer Tingkat Pertama di bawah wilayah hukumnya, berpedoman resmi pada Peraturan Badan Kepegawaian Negara RI Nomor 7 Tahun 2021 jo. Nomor 24 Tahun 2017.
@@ -89,12 +106,25 @@ export const LoginScreen: React.FC = () => {
           <div className="mb-6">
             <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
               <Lock className="w-5 h-5 text-[#023e8a]" />
-              <span>Login ke Sistem E-Cuti Pegawai</span>
+              <span>Login ke LOSARI Dilmilti V</span>
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              Masukkan NIP / NRP atau Username dan password Anda untuk masuk ke sistem cuti.
+              Masukkan NIP / NRP atau Username dan password Anda untuk mengakses layanan cuti pegawai.
             </p>
           </div>
+
+          {pendingRedirectPath && (
+            <div className="mb-4 bg-sky-50 border border-sky-200 text-sky-900 text-xs p-3 rounded-xl flex items-start gap-2">
+              <Link2 className="w-4 h-4 shrink-0 text-sky-700 mt-0.5" />
+              <div className="leading-relaxed">
+                <span className="font-bold">Tautan Tindak Lanjut Persetujuan:</span>{' '}
+                Setelah berhasil login, Anda akan diarahkan langsung ke{' '}
+                <code className="font-mono font-bold text-[#023e8a] bg-white px-1.5 py-0.5 rounded border border-sky-200">
+                  {parsedRedirect?.permohonanId ? `${parsedRedirect.stage || 'persetujuan'} (${parsedRedirect.permohonanId})` : pendingRedirectPath}
+                </code>.
+              </div>
+            </div>
+          )}
 
           {error && (
             <div className="mb-4 bg-rose-50 border border-rose-200 text-rose-700 text-xs p-3 rounded-xl flex items-center gap-2">
@@ -150,10 +180,14 @@ export const LoginScreen: React.FC = () => {
                 type="submit"
                 className="w-full bg-[#023e8a] hover:bg-[#012f6c] text-white font-black py-3.5 px-4 rounded-xl text-sm transition shadow-lg shadow-[#023e8a]/25 flex items-center justify-center gap-2 cursor-pointer"
               >
-                <span>MASUK KE DASHBOARD E-CUTI</span>
+                <span>MASUK KE DASHBOARD LOSARI</span>
               </button>
             </div>
           </form>
+
+          <div className="mt-6 pt-4 border-t border-slate-100 text-[11px] text-slate-500 text-center">
+            <span className="font-bold text-slate-700">LOSARI DILMILTI V MAKASSAR</span> — Layanan Online Surat &amp; Administrasi Registrasi Izin Cuti Dilmilti V Makassar
+          </div>
         </div>
 
       </div>

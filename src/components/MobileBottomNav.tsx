@@ -17,7 +17,6 @@ import {
   UserPlus,
   KeyRound,
   LogOut,
-  Award,
   MessageSquare
 } from 'lucide-react';
 import { isPendingUserAction } from '../utils/approvalUtils';
@@ -260,8 +259,14 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ activeTab, set
             <div className="p-4 space-y-4">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-2 text-xs font-extrabold text-[#023e8a] uppercase tracking-wide">
-                  <Award className="w-4 h-4 text-amber-500" />
-                  <span>Menu E-Cuti Dilmilti</span>
+                  <div className="w-6 h-6 rounded-md bg-white border border-slate-200 p-0.5 shrink-0 overflow-hidden flex items-center justify-center">
+                    <img
+                      src="/assets/aistudio/losari_4411eacb.webp"
+                      alt="Ikon LOSARI Dilmilti V"
+                      className="w-full h-full object-contain rounded-xs"
+                    />
+                  </div>
+                  <span>Menu LOSARI Dilmilti V</span>
                 </div>
                 <button
                   type="button"

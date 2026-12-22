@@ -12,11 +12,14 @@ import {
   canApplicantRequestCancellation,
   isQuotaCurrentlyDeducted,
   getSuspensionMetadata,
-  getDocumentWatermarkInfo,
   getReadableStatusLabel,
   canUserViewOrPrintPermohonan,
   getSubordinateHierarchy
 } from '../utils/approvalUtils';
+import {
+  buildCancellationSummary,
+  isInactivePermohonan
+} from '../utils/cancellationStateMachine';
 import {
   computeAnnualLeaveBalance,
   rollbackFifoDeduction,
@@ -414,25 +417,6 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId, setActiveTab 
   const isOwnRequestCancelAllowed = canApplicantRequestCancellation(activePermohonan, currentUser.id);
   const isSuspendedDoc = isOfficiallySuspended(activePermohonan);
   const suspensionMeta = isSuspendedDoc ? getSuspensionMetadata(activePermohonan) : null;
-  const watermarkInfo = getDocumentWatermarkInfo(activePermohonan);
-
-  const renderWatermark = () => (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-30"
-    >
-      <div
-        className={`-rotate-24 border-4 border-dashed ${watermarkInfo.borderClass} px-8 py-4 rounded-2xl text-center backdrop-blur-[0.2px]`}
-      >
-        <p className={`text-3xl sm:text-5xl font-black tracking-[0.2em] uppercase ${watermarkInfo.colorClass}`}>
-          {watermarkInfo.text}
-        </p>
-        <p className={`text-[10px] sm:text-xs font-bold tracking-[0.18em] uppercase mt-1 ${watermarkInfo.colorClass}`}>
-          {watermarkInfo.subtext}
-        </p>
-      </div>
-    </div>
-  );
 
   return (
     <div className="space-y-6">
@@ -475,7 +459,7 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId, setActiveTab 
               : 'Cetak Dokumen Resmi Permohonan & Surat Izin Cuti'}
           </h2>
           <p className="text-xs text-slate-500">
-            Dokumen dilengkapi watermark status resmi ({getReadableStatusLabel(activePermohonan)}).
+            Status dokumen resmi: {getReadableStatusLabel(activePermohonan)}.
           </p>
         </div>
 
@@ -589,6 +573,30 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId, setActiveTab 
         </div>
       </div>
 
+      {isInactivePermohonan(activePermohonan) && (() => {
+        const inactiveSummary = buildCancellationSummary(activePermohonan);
+        if (!inactiveSummary) return null;
+        return (
+          <div className="print:hidden bg-rose-50 border-2 border-rose-300 rounded-xl p-4 text-xs text-rose-950 flex items-start gap-3">
+            <Ban className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
+            <div className="space-y-1 flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-bold text-rose-900">{inactiveSummary.title}</p>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-700 text-white">
+                  {inactiveSummary.badgeText}
+                </span>
+              </div>
+              <p className="text-[11px] text-rose-900">
+                Oleh: <strong>{inactiveSummary.olehNama}</strong> ({inactiveSummary.olehRole}) • Waktu: <strong className="font-mono">{inactiveSummary.waktuWita}</strong>
+              </p>
+              <p className="text-[11px] text-rose-800">
+                Alasan: "{inactiveSummary.alasan}" — <span className="text-emerald-800 font-semibold">{inactiveSummary.dampakKuota}</span>
+              </p>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* PRINT PAPER CONTAINER */}
       <div className="space-y-12 print:space-y-0 text-slate-900 font-serif leading-tight">
         {/* ========================================================================= */}
@@ -596,7 +604,6 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId, setActiveTab 
         {/* ========================================================================= */}
         {(activeDocView === 'ALL' || activeDocView === 'FORMULIR') && (
           <div className="print-page-1 relative overflow-hidden bg-white p-4 md:p-6 rounded-2xl border border-slate-300 shadow-xl max-w-4xl mx-auto print:p-0 print:border-none print:shadow-none print:m-0 print:max-w-none print:rounded-none">
-            {renderWatermark()}
 
             {/* Kop Surat Resmi Dilmilti V Makassar */}
             <div className="flex items-center gap-4 border-b-2 border-double border-slate-900 pb-2 mb-2">
@@ -1037,7 +1044,6 @@ export const SuratCutiPrint: React.FC<PrintProps> = ({ selectedId, setActiveTab 
         {/* ========================================================================= */}
         {(activeDocView === 'ALL' || activeDocView === 'SURAT_RESMI') && (
           <div className="print-page-2 relative overflow-hidden bg-white p-6 md:p-10 rounded-2xl border border-slate-300 shadow-xl max-w-4xl mx-auto print:p-0 print:border-none print:shadow-none print:m-0 print:max-w-none print:rounded-none">
-            {renderWatermark()}
 
             {/* Kop Surat Resmi Dilmilti V Makassar */}
             <div className="flex items-center gap-4 border-b-2 border-double border-slate-900 pb-2.5 mb-5">

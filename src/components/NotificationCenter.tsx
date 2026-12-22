@@ -347,7 +347,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 </label>
               </div>
               <p className="text-[11px] text-slate-600 leading-relaxed">
-                Menampilkan lonceng, toast singkat, dan daftar Kotak Masuk langsung di aplikasi E-Cuti.
+                Menampilkan lonceng, toast singkat, dan daftar Kotak Masuk langsung di aplikasi LOSARI Dilmilti V.
               </p>
             </div>
 

@@ -96,15 +96,19 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab, setSelectedPermoho
           onClick={() => setActiveTab && setActiveTab('dashboard')}
           title="Ke Dashboard Utama"
         >
-          <div className="w-10 h-10 rounded-xl bg-white flex items-center justify-center text-[#023e8a] shadow-md border border-white/20 transition-transform group-hover:scale-105 shrink-0">
-            <ShieldCheck className="w-6 h-6 text-[#023e8a]" />
+          <div className="w-10 h-10 rounded-xl bg-white flex items-center justify-center shadow-md border border-white/20 transition-transform group-hover:scale-105 shrink-0 overflow-hidden p-0.5">
+            <img
+              src="/assets/aistudio/losari_4411eacb.webp"
+              alt="Ikon Aplikasi LOSARI DILMILTI V MAKASSAR"
+              className="w-full h-full object-contain rounded-lg"
+            />
           </div>
-          <div>
-            <h1 className="text-base sm:text-lg font-bold text-white tracking-tight leading-tight">
-              E-Cuti Dilmilti
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-black text-white tracking-tight leading-tight truncate">
+              LOSARI DILMILTI V MAKASSAR
             </h1>
-            <p className="hidden sm:block text-xs text-blue-100 font-medium">
-              Pengadilan Militer Tinggi V Makassar
+            <p className="hidden sm:block text-[11px] text-blue-100 font-medium truncate max-w-md">
+              Layanan Online Surat &amp; Administrasi Registrasi Izin Cuti Dilmilti V Makassar
             </p>
           </div>
         </div>
@@ -150,7 +154,7 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab, setSelectedPermoho
                   if (dbStatus.isConnected) {
                     return dbStatus.connectionType === 'SERVER_STORAGE' ? 'Server Tersinkron' : 'Server Terhubung';
                   }
-                  return isProductionDomain ? 'E-Cuti Dilmilti V' : 'Mode Lokal (Dev)';
+                  return isProductionDomain ? 'LOSARI Dilmilti V' : 'Mode Lokal (Dev)';
                 })()}
               </span>
               <span className={`w-2 h-2 rounded-full ${dbStatus.isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-sky-400 animate-pulse'}`} />
@@ -522,7 +526,7 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab, setSelectedPermoho
                   <div className="p-4 bg-[#023e8a]/5 border border-[#023e8a]/20 rounded-2xl flex items-start gap-3">
                     <Award className="w-5 h-5 text-[#023e8a] shrink-0 mt-0.5" />
                     <div className="text-xs text-slate-700 leading-relaxed">
-                      <strong className="text-slate-900 block text-sm">Pedoman Implementasi E-Cuti Berdasarkan BKN No. 7 Tahun 2021:</strong>
+                      <strong className="text-slate-900 block text-sm">Pedoman Implementasi LOSARI Dilmilti V Berdasarkan BKN No. 7 Tahun 2021:</strong>
                       Aplikasi ini secara murni menerapkan seluruh pasal perubahan atas Peraturan BKN No. 24 Tahun 2017, menjamin kepatuhan hukum administrasi kepegawaian dalam pemberian hak cuti PNS dan ASN.
                     </div>
                   </div>
@@ -598,7 +602,7 @@ export const Navbar: React.FC<NavbarProps> = ({ setActiveTab, setSelectedPermoho
                         Diterapkan khusus bagi <strong>Hakim Militer dan seluruh Aparatur Sipil Negara (ASN)</strong> di lingkungan <strong>Pengadilan Militer Tinggi V Makassar</strong> serta seluruh Pengadilan Militer Tingkat Pertama di bawah wilayah hukumnya.
                       </p>
                       <span className="inline-block text-[10px] bg-sky-100 text-[#023e8a] px-2 py-0.5 rounded font-mono font-bold">
-                        Dilmil III-16 Makassar, Dilmil III-17 Manado, Dilmil III-18 Ambon, Dilmil III-19 Kendari, Dilmil III-20 Manokwari, Dilmil III-21 Jayapura
+                        Dilmil V-17 Makassar, Dilmil V-18 Kendari, Dilmil V-19 Manado, Dilmil V-20 Ambon, Dilmil V-21 Manokwari, Dilmil V-22 Jayapura
                       </span>
                     </div>
 

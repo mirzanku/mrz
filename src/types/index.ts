@@ -62,11 +62,15 @@ export interface Pegawai {
   noHp: string;
   atasanLangsungId: string | null; // Refers to another Pegawai ID
   role: Role;
+  satkerId?: string;        // e.g. "DILMILTI_V" atau "III-16" s.d. "III-21"
+  hrScope?: HrScope;        // Pemisahan kewenangan HR: DILMILTI_V vs SATKER
   kuotaCuti: KuotaCuti;
   fotoUrl?: string;
   ttdDigitalUrl?: string; // Base64 or image URL untuk Tanda Tangan Elektronik / QR TTE
   stempelDigitalUrl?: string; // Base64 or image URL untuk Stempel Personel (jika ada)
 }
+
+export type HrScope = 'DILMILTI_V' | 'SATKER';
 
 export interface PlhDelegation {
   id: string;
@@ -145,6 +149,17 @@ export interface MetadataPenangguhan {
   sumber?: 'ATASAN_LANGSUNG' | 'KADILMILTI' | 'HR' | 'PEMOHON';
 }
 
+export type LifecycleStatus = 'ACTIVE' | 'CANCELLED' | 'VOID' | 'ARCHIVED';
+
+export interface CancellationActorMetadata {
+  id: string;
+  nama: string;
+  role: Role;
+  jabatan?: string;
+  alasan: string;
+  waktuWita: string;
+}
+
 export interface PermohonanCuti {
   id: string;
   nomorSurat: string;
@@ -154,6 +169,9 @@ export interface PermohonanCuti {
   pangkatGolongan: string;
   jabatan: string;
   unitBagian: string;
+  satkerId?: string;          // e.g. "DILMILTI_V" atau "III-16" s.d. "III-21"
+  scope?: HrScope;            // Cakupan permohonan: DILMILTI_V vs SATKER
+  escalatedToDilmilti?: boolean; // Flag eskalasi / persetujuan tingkat banding ke HR Dilmilti
   jenisCuti: JenisCuti;
   alasanCuti: string;
   tanggalMulai: string;
@@ -162,6 +180,7 @@ export interface PermohonanCuti {
   alamatSelamaCuti: string;
   noHpSelamaCuti: string;
   status: StatusPengajuan;
+  lifecycleStatus?: LifecycleStatus; // Standar siklus hidup: ACTIVE | CANCELLED | VOID | ARCHIVED
   tanggalPengajuan: string;
   lampiranUrl?: string;
 
@@ -190,6 +209,10 @@ export interface PermohonanCuti {
   persetujuanAtasanLangsung?: TanggapanApproval;
   keputusanKadilmilti?: TanggapanApproval;
   alasanBatal?: string;
+  cancelledAtWita?: string;
+  voidedAtWita?: string;
+  archivedAtWita?: string;
+  cancelledBy?: CancellationActorMetadata;
 
   // Atomic quota deduction flag, FIFO bucket snapshot & structured cancellation/suspension metadata (optional for backward compatibility)
   kuotaSudahDipotong?: boolean;
@@ -261,12 +284,37 @@ export type FonnteEventKey =
   | 'PEMBATALAN_PENCABUTAN'
   | 'KONFIRMASI_PLH';
 
+export type FonnteWorkflowStage =
+  | 'SUBMITTED'
+  | 'HR_APPROVED'
+  | 'VERIFIED'
+  | 'HR_REJECTED'
+  | 'RETURNED'
+  | 'SUPERVISOR_APPROVED'
+  | 'SUPERVISOR_DEFERRED'
+  | 'REJECTED'
+  | 'FINAL_DECISION'
+  | 'CANCELLED'
+  | 'REVOKED'
+  | 'PLH_ASSIGNED'
+  | 'PLH_RESPONDED'
+  | 'TEST_ADMIN';
+
+export type FonnteRecipientRole =
+  | 'PEMOHON'
+  | 'HR'
+  | 'ATASAN_LANGSUNG'
+  | 'PEJABAT_BERWENANG'
+  | 'PLH'
+  | 'ADMIN';
+
 export type FonnteDispatchStatus =
   | 'sent'
   | 'failed'
   | 'skipped_missing_phone'
   | 'skipped_disabled'
-  | 'skipped_duplicate';
+  | 'skipped_duplicate'
+  | 'skipped_policy_blocked';
 
 export type FonnteEventToggles = Record<FonnteEventKey, boolean>;
 
@@ -298,15 +346,25 @@ export interface FonnteConfigUpdatePayload {
 export interface FonnteDispatchLog {
   id: string;
   timestamp: string;
+  timestampWita?: string;
+  timestampDisplayWita?: string;
   event: FonnteEventKey | 'TEST_ADMIN';
+  stage?: FonnteWorkflowStage | string;
+  requestId?: string;
   permohonanId?: string;
   nomorSurat?: string;
+  tanggalCuti?: string;
   recipientId?: string;
   recipientName?: string;
-  recipientRole?: string;
+  recipientRole?: FonnteRecipientRole | string;
+  hrScope?: HrScope | string;
+  satkerId?: string;
   targetPhoneMasked: string;
+  targetPhoneNormalized?: string;
   status: FonnteDispatchStatus;
   idempotencyKey?: string;
+  appLinkAttached?: boolean;
+  skipReason?: string;
   errorMessage?: string;
   httpStatus?: number;
   rawResponse?: string;
@@ -373,4 +431,94 @@ export interface InstansiConfig {
   // Applicant Signature Gap (Page 1)
   applicantSigGap?: number;
 }
+
+export interface BackupRecordCounts {
+  permohonan: number;
+  saldoCuti: number;
+  pegawai: number;
+  plhDelegations: number;
+  fonnteLogs: number;
+  auditTrail: number;
+}
+
+export interface VerifiedBackupMetadata {
+  format: 'LOSARI_VERIFIED_BACKUP';
+  schemaVersion: '2.0';
+  app: 'LOSARI DILMILTI V MAKASSAR';
+  domain: string;
+  timezone: 'Asia/Makassar';
+  exportedAtIso: string;
+  exportedAtWita: string;
+  exportedAtDisplayWita: string;
+  exportedBy: {
+    id: string;
+    nama: string;
+    role: string;
+  };
+  checksumAlgorithm: 'SHA-256';
+  checksum: string;
+  counts: BackupRecordCounts;
+}
+
+export interface VerifiedBackupDataPayload {
+  permohonan: PermohonanCuti[];
+  saldoCuti: Array<{
+    pegawaiId: string;
+    nipNrp: string;
+    nama: string;
+    jabatan: string;
+    role: string;
+    kuotaCuti: KuotaCuti & {
+      skPenangguhan?: SkPenangguhanConfig & { tanggalSkWita?: string };
+    };
+    ringkasanFifo?: {
+      sumberN1: 'OTOMATIS' | 'SK_PENANGGUHAN';
+      hakN1Diakui: number;
+      terpakaiN1: number;
+      terpakaiN: number;
+      sisaN1: number;
+      sisaN: number;
+      sisaTotal: number;
+    };
+  }>;
+  pegawai: Array<Omit<Pegawai, 'password'>>;
+  konfigurasi: {
+    instansiConfig: Partial<InstansiConfig>;
+    numberingConfig: Partial<NumberingFormatConfig>;
+    plhDelegations: PlhDelegation[];
+    fonnteConfig: FonnteConfigPublic;
+  };
+  fonnteLogs: FonnteDispatchLog[];
+  auditTrail: LogAktivitas[];
+}
+
+export interface VerifiedBackupPackage {
+  metadata: VerifiedBackupMetadata;
+  data: VerifiedBackupDataPayload;
+}
+
+export interface BackupDryRunResult {
+  success: boolean;
+  valid: boolean;
+  schemaValid: boolean;
+  checksumValid: boolean;
+  secretHygieneValid: boolean;
+  metadataSummary?: Partial<VerifiedBackupMetadata>;
+  incomingCounts?: BackupRecordCounts;
+  currentCounts?: BackupRecordCounts;
+  errors: string[];
+  warnings: string[];
+  message: string;
+}
+
+export interface BackupSnapshotInfo {
+  filename: string;
+  createdAtIso: string;
+  createdAtWita: string;
+  createdAtDisplayWita: string;
+  sizeBytes: number;
+  reason?: string;
+  counts?: BackupRecordCounts;
+}
+
 

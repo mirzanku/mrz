@@ -1,0 +1,17 @@
+{
+  "name": "LOSARI DILMILTI V MAKASSAR",
+  "short_name": "LOSARI Dilmilti V",
+  "description": "Layanan Online Surat & Administrasi Registrasi Izin Cuti Dilmilti V Makassar",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#023e8a",
+  "icons": [
+    {
+      "src": "/assets/aistudio/losari_4411eacb.webp",
+      "sizes": "1024x1024",
+      "type": "image/webp",
+      "purpose": "any maskable"
+    }
+  ]
+}

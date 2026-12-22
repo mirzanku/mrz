@@ -15,6 +15,10 @@ import {
   getSuspensionMetadata
 } from '../utils/approvalUtils';
 import {
+  buildCancellationSummary,
+  isInactivePermohonan
+} from '../utils/cancellationStateMachine';
+import {
   computeAnnualLeaveBalance,
   previewFifoSplit,
   formatFifoDeductionText
@@ -130,6 +134,15 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
   const totalHakCuti = myBalance.totalHak;
   const sisaQuota = Math.max(0, myBalance.sisaTotal - pendingAnnualLeaveDays);
   const isOverQuota = jenisCuti === 'CUTI_TAHUNAN' && jumlahHari > sisaQuota;
+  const overlappingActiveLeave = (tanggalMulai && tanggalSelesai && tanggalSelesai >= tanggalMulai)
+    ? permohonanList.find(p =>
+        p.pegawaiId === currentUser.id &&
+        !isInactivePermohonan(p) &&
+        p.status !== 'DITOLAK' &&
+        p.tanggalMulai <= tanggalSelesai &&
+        p.tanggalSelesai >= tanggalMulai
+      )
+    : undefined;
   const fifoPreview = jenisCuti === 'CUTI_TAHUNAN' && jumlahHari > 0
     ? previewFifoSplit(currentUser.kuotaCuti, jumlahHari)
     : null;
@@ -150,6 +163,11 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
 
     if (jumlahHari <= 0) {
       setSubmitError('Tanggal selesai harus sama dengan atau setelah tanggal mulai pada hari kerja.');
+      return;
+    }
+
+    if (overlappingActiveLeave) {
+      setSubmitError(`Rentang tanggal cuti bertumpuk dengan pengajuan aktif ${overlappingActiveLeave.nomorSurat || overlappingActiveLeave.id} (${formatDDMMYYYY(overlappingActiveLeave.tanggalMulai)} s/d ${formatDDMMYYYY(overlappingActiveLeave.tanggalSelesai)}).`);
       return;
     }
 
@@ -241,6 +259,18 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
   };
 
   const getStatusBadge = (item: PermohonanCuti) => {
+    if (isInactivePermohonan(item)) {
+      const summary = buildCancellationSummary(item);
+      return (
+        <div className="inline-flex flex-col items-start">
+          <span className="px-2.5 py-1 bg-slate-200 text-slate-700 text-xs font-bold rounded-full border border-slate-300">
+            {summary?.badgeText || 'CANCELLED'} ({item.status === 'DIBATALKAN' ? 'Dibatalkan' : item.status})
+          </span>
+          <span className="text-[10px] text-emerald-700 font-semibold mt-0.5">✓ Kuota Cuti Utuh</span>
+        </div>
+      );
+    }
+
     if (isAwaitingKadilmilti(item)) {
       if (isAtasanProposedSuspension(item)) {
         return (
@@ -273,13 +303,6 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
             {item.keputusanKadilmilti && (
               <span className="text-[10px] text-orange-700 font-semibold">✓ Selesai Diputuskan & TTD</span>
             )}
-          </div>
-        );
-      case 'DIBATALKAN':
-        return (
-          <div className="inline-flex flex-col items-start">
-            <span className="px-2.5 py-1 bg-slate-200 text-slate-700 text-xs font-bold rounded-full border border-slate-300">Dibatalkan Pemohon</span>
-            <span className="text-[10px] text-emerald-700 font-semibold mt-0.5">✓ Kuota Cuti Utuh</span>
           </div>
         );
       default:
@@ -650,15 +673,19 @@ export const PengajuanCutiForm: React.FC<FormProps> = ({ setActiveTab, setSelect
             {/* Day count calculation callout */}
             {tanggalMulai && tanggalSelesai && (
               <div className={`p-4 rounded-xl border flex items-center justify-between text-xs ${
-                isOverQuota ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-amber-50 border-amber-300 text-amber-900'
+                isOverQuota || overlappingActiveLeave ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-amber-50 border-amber-300 text-amber-900'
               }`}>
                 <div className="flex items-start sm:items-center gap-2.5 font-semibold">
-                  {isOverQuota ? <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5 sm:mt-0" /> : <Calendar className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />}
+                  {isOverQuota || overlappingActiveLeave ? <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5 sm:mt-0" /> : <Calendar className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />}
                   <div>
                     <div>
                       <span className="font-bold">Lama Cuti: {jumlahHari} Hari Kerja</span> (tidak menghitung Sabtu & Minggu)
                     </div>
-                    {isOverQuota ? (
+                    {overlappingActiveLeave ? (
+                      <div className="text-rose-700 font-normal mt-1">
+                        <strong className="font-semibold text-rose-900">Jadwal Bertumpuk:</strong> Terdapat pengajuan aktif <strong>{overlappingActiveLeave.nomorSurat || overlappingActiveLeave.id}</strong> pada {formatDDMMYYYY(overlappingActiveLeave.tanggalMulai)} s/d {formatDDMMYYYY(overlappingActiveLeave.tanggalSelesai)}.
+                      </div>
+                    ) : isOverQuota ? (
                       <div className="text-rose-700 font-normal mt-1">
                         <strong className="font-semibold text-rose-900">Peringatan:</strong> Jumlah hari cuti yang diajukan ({jumlahHari} hari) melebihi sisa kuota efektif Anda ({sisaQuota} hari)!
                         {pendingAnnualLeaveDays > 0 && (

@@ -41,7 +41,7 @@ Langkah 3: Buka Aplikasi di Browser
 
 2. Anda dapat login dengan akun default:
    - Kadilmilti: 11960012340372 (Password: password123)
-   - Kadilmiltor III-16: 11980056780490 (Password: password123)
+   - Kadilmiltor V-17: 11980056780490 (Password: password123)
    - HR Dilmilti: 198204182006042003 (Password: password123)
    - Dan akun-akun lainnya di menu Pilih Akun Cepat pada halaman login.
 ========================================================================`;

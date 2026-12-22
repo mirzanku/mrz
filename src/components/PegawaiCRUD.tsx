@@ -1,10 +1,18 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { Pegawai, KategoriPegawai, Role, KuotaCuti } from '../types';
+import { Pegawai, KategoriPegawai, Role, KuotaCuti, HrScope } from '../types';
 import { UserPlus, Search, Edit3, Trash2, Filter, Shield, UserCheck, Layers, X, Check, RefreshCw, AlertCircle, MessageSquare } from 'lucide-react';
 import { uploadFileToServer } from '../services/apiService';
 import { isValidWhatsAppNumber, normalizeWhatsAppNumber } from '../utils/phoneUtils';
 import { computeAnnualLeaveBalance } from '../utils/leaveBalanceUtils';
+import { extractSatkerId, resolvePegawaiHrScope } from '../utils/approvalUtils';
+
+import { SATKER_MASTER_LIST } from '../utils/satkerMaster';
+
+const SATKER_OPTIONS: Array<{ value: string; label: string }> = SATKER_MASTER_LIST.map(item => ({
+  value: item.id,
+  label: `${item.id} (${item.name})`
+}));
 
 interface KuotaCutiEditorProps {
   value: KuotaCuti;
@@ -207,6 +215,8 @@ export const PegawaiCRUD: React.FC = () => {
     noHp: '',
     atasanLangsungId: '',
     role: 'PEGAWAI',
+    hrScope: 'DILMILTI_V',
+    satkerId: 'DILMILTI_V',
     kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 },
     ttdDigitalUrl: ''
   });
@@ -296,6 +306,8 @@ export const PegawaiCRUD: React.FC = () => {
     }
     addPegawai({
       ...formData,
+      hrScope: resolvePegawaiHrScope(formData),
+      satkerId: extractSatkerId(formData),
       noHp: normalizeWhatsAppNumber(rawHp)
     });
     setShowAddModal(false);
@@ -311,6 +323,8 @@ export const PegawaiCRUD: React.FC = () => {
       noHp: '',
       atasanLangsungId: '',
       role: 'PEGAWAI',
+      hrScope: 'DILMILTI_V',
+      satkerId: 'DILMILTI_V',
       kuotaCuti: { tahunIni: 12, tahunLalu: 6, tahunSebelumnya: 0, terpakai: 0 },
       ttdDigitalUrl: ''
     });
@@ -327,6 +341,8 @@ export const PegawaiCRUD: React.FC = () => {
     }
     updatePegawai(editingPegawai.id, {
       ...editingPegawai,
+      hrScope: resolvePegawaiHrScope(editingPegawai),
+      satkerId: extractSatkerId(editingPegawai),
       noHp: rawHp ? normalizeWhatsAppNumber(rawHp) : ''
     });
     setEditingPegawai(null);
@@ -459,6 +475,15 @@ export const PegawaiCRUD: React.FC = () => {
                       <span className="bg-slate-100 text-slate-800 font-mono text-[10px] font-bold px-2 py-0.5 rounded border border-slate-300 uppercase">
                         {p.role}
                       </span>
+                      <div className="mt-1">
+                        <span className={`font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border ${
+                          resolvePegawaiHrScope(p) === 'SATKER'
+                            ? 'bg-sky-50 text-sky-800 border-sky-200'
+                            : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                        }`}>
+                          {resolvePegawaiHrScope(p)} • {extractSatkerId(p)}
+                        </span>
+                      </div>
                     </td>
                     <td className="p-3.5 text-right space-x-1.5">
                       <button
@@ -631,7 +656,16 @@ export const PegawaiCRUD: React.FC = () => {
                   <label className="block text-xs font-bold text-slate-700 mb-1">Role Sistem</label>
                   <select
                     value={formData.role}
-                    onChange={e => setFormData({ ...formData, role: e.target.value as Role })}
+                    onChange={e => {
+                      const nextRole = e.target.value as Role;
+                      const isSatkerRole = nextRole === 'HR_DILMIL' || nextRole === 'HR_DILMILTOR' || nextRole === 'KADILMIL' || nextRole === 'KADILMILTOR';
+                      setFormData({
+                        ...formData,
+                        role: nextRole,
+                        hrScope: isSatkerRole ? 'SATKER' : (nextRole === 'HR' ? 'DILMILTI_V' : formData.hrScope),
+                        satkerId: nextRole === 'HR' || nextRole === 'KADILMILTI' ? 'DILMILTI_V' : (isSatkerRole && formData.satkerId === 'DILMILTI_V' ? 'V-17' : formData.satkerId)
+                      });
+                    }}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   >
                     <option value="PEGAWAI">PEGAWAI / STAF</option>
@@ -641,6 +675,45 @@ export const PegawaiCRUD: React.FC = () => {
                     <option value="KADILMIL">KADILMIL (Kepala Pengadilan Militer Satker)</option>
                     <option value="KADILMILTI">KADILMILTI (Atasan Paling Tinggi)</option>
                     <option value="ADMIN">ADMIN SISTEM</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Cakupan Scope (Routing WA &amp; HR)</label>
+                  <select
+                    value={formData.hrScope || resolvePegawaiHrScope(formData)}
+                    onChange={e => {
+                      const nextScope = e.target.value as HrScope;
+                      setFormData({
+                        ...formData,
+                        hrScope: nextScope,
+                        satkerId: nextScope === 'DILMILTI_V' ? 'DILMILTI_V' : (formData.satkerId === 'DILMILTI_V' ? 'V-17' : formData.satkerId)
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                  >
+                    <option value="DILMILTI_V">DILMILTI_V (Pengadilan Militer Tinggi V)</option>
+                    <option value="SATKER">SATKER (Pengadilan Militer Tingkat I)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Satker ID</label>
+                  <select
+                    value={formData.satkerId || extractSatkerId(formData)}
+                    onChange={e => {
+                      const nextSatker = e.target.value;
+                      setFormData({
+                        ...formData,
+                        satkerId: nextSatker,
+                        hrScope: nextSatker === 'DILMILTI_V' ? 'DILMILTI_V' : 'SATKER'
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                  >
+                    {SATKER_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
                   </select>
                 </div>
 
@@ -878,7 +951,17 @@ export const PegawaiCRUD: React.FC = () => {
                   <label className="block text-xs font-bold text-slate-700 mb-1">Role Sistem</label>
                   <select
                     value={editingPegawai.role}
-                    onChange={e => setEditingPegawai({ ...editingPegawai, role: e.target.value as Role })}
+                    onChange={e => {
+                      const nextRole = e.target.value as Role;
+                      const isSatkerRole = nextRole === 'HR_DILMIL' || nextRole === 'HR_DILMILTOR' || nextRole === 'KADILMIL' || nextRole === 'KADILMILTOR';
+                      const curSatker = extractSatkerId(editingPegawai);
+                      setEditingPegawai({
+                        ...editingPegawai,
+                        role: nextRole,
+                        hrScope: isSatkerRole ? 'SATKER' : (nextRole === 'HR' ? 'DILMILTI_V' : editingPegawai.hrScope),
+                        satkerId: nextRole === 'HR' || nextRole === 'KADILMILTI' ? 'DILMILTI_V' : (isSatkerRole && curSatker === 'DILMILTI_V' ? 'V-17' : curSatker)
+                      });
+                    }}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
                   >
                     <option value="PEGAWAI">PEGAWAI / STAF</option>
@@ -888,6 +971,46 @@ export const PegawaiCRUD: React.FC = () => {
                     <option value="KADILMIL">KADILMIL (Kepala Pengadilan Militer Satker)</option>
                     <option value="KADILMILTI">KADILMILTI (Atasan Paling Tinggi)</option>
                     <option value="ADMIN">ADMIN SISTEM</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Cakupan Scope (Routing WA &amp; HR)</label>
+                  <select
+                    value={editingPegawai.hrScope || resolvePegawaiHrScope(editingPegawai)}
+                    onChange={e => {
+                      const nextScope = e.target.value as HrScope;
+                      const curSatker = extractSatkerId(editingPegawai);
+                      setEditingPegawai({
+                        ...editingPegawai,
+                        hrScope: nextScope,
+                        satkerId: nextScope === 'DILMILTI_V' ? 'DILMILTI_V' : (curSatker === 'DILMILTI_V' ? 'V-17' : curSatker)
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                  >
+                    <option value="DILMILTI_V">DILMILTI_V (Pengadilan Militer Tinggi V)</option>
+                    <option value="SATKER">SATKER (Pengadilan Militer Tingkat I)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Satker ID</label>
+                  <select
+                    value={editingPegawai.satkerId || extractSatkerId(editingPegawai)}
+                    onChange={e => {
+                      const nextSatker = e.target.value;
+                      setEditingPegawai({
+                        ...editingPegawai,
+                        satkerId: nextSatker,
+                        hrScope: nextSatker === 'DILMILTI_V' ? 'DILMILTI_V' : 'SATKER'
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#023e8a] focus:outline-none"
+                  >
+                    {SATKER_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
                   </select>
                 </div>
 
